@@ -3,10 +3,9 @@
 // Cache-first for static assets (icons, manifest) for instant loads.
 // App stays usable offline once index.html has been visited at least once.
 
-const CACHE_NAME = 'splitstak-v4';
+const CACHE_NAME = 'splitstak-v5';
 const PRECACHE = [
   '/',
-  '/index.html',
   '/manifest.json',
   '/icon-192.png',
   '/icon-512.png'
@@ -121,13 +120,20 @@ self.addEventListener('fetch', (event) => {
                        url.pathname === '/index.html';
 
   if (isNavigation) {
-    // Network-first, fall back to cached index.html when offline.
+    // Network-first, fall back to the cached app when offline or on a server
+    // error. Only good responses are cached, one copy per page.
+    const isApp = url.pathname === '/' || url.pathname === '/index.html';
+    const fromCache = () => caches.match(isApp ? '/' : url.pathname.replace(/\.html$/, '')).then((m) => m || caches.match('/'));
     event.respondWith(
       fetch(req).then((res) => {
-        const copy = res.clone();
-        caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
+        if (res.status >= 500) return fromCache().then((m) => m || res);
+        if (res.ok && !res.redirected) {
+          const copy = res.clone();
+          const key = isApp ? '/' : url.pathname;
+          event.waitUntil(caches.open(CACHE_NAME).then((c) => c.put(key, copy)));
+        }
         return res;
-      }).catch(() => caches.match(req).then((m) => m || caches.match('/index.html')))
+      }).catch(() => fromCache().then((m) => m || Response.error()))
     );
     return;
   }

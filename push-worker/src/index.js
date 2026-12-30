@@ -40,6 +40,16 @@ function textResponse(body, status = 200) {
   return new Response(body, { status, headers: corsHeaders() });
 }
 
+// The app sends two events, minutes ahead. These bounds only stop abuse.
+const MAX_EVENTS = 8;
+const MAX_AHEAD_MS = 60 * 60 * 1000;
+function isPushEndpoint(endpoint) {
+  if (typeof endpoint !== 'string' || endpoint.length > 2048) return false;
+  let u;
+  try { u = new URL(endpoint); } catch (e) { return false; }
+  return u.protocol === 'https:' && !u.port && !u.username && !u.password;
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -53,8 +63,8 @@ export default {
     }
 
     if (url.pathname === '/schedule' && request.method === 'POST') {
-      const body = await request.json();
-      if (!body || !body.subscription || !body.subscription.endpoint || !Array.isArray(body.events)) {
+      const body = await request.json().catch(() => null);
+      if (!body || !body.subscription || !isPushEndpoint(body.subscription.endpoint) || !Array.isArray(body.events)) {
         return jsonResponse({ error: 'bad request' }, 400);
       }
       const id = env.PUSH_TIMER.idFromName(body.subscription.endpoint);
@@ -68,7 +78,7 @@ export default {
     }
 
     if (url.pathname === '/unschedule' && request.method === 'POST') {
-      const body = await request.json();
+      const body = await request.json().catch(() => null);
       if (!body || !body.endpoint) {
         return jsonResponse({ error: 'bad request' }, 400);
       }
@@ -79,7 +89,7 @@ export default {
     }
 
     if (url.pathname === '/complete' && request.method === 'POST') {
-      const body = await request.json();
+      const body = await request.json().catch(() => null);
       if (!body || !body.endpoint || !body.kind) {
         return jsonResponse({ error: 'bad request' }, 400);
       }
@@ -109,8 +119,9 @@ export class PushTimer {
     if (url.pathname === '/schedule') {
       const body = await request.json();
       const events = body.events
-        .filter((e) => typeof e.fireAt === 'number')
-        .sort((a, b) => a.fireAt - b.fireAt);
+        .filter((e) => e && Number.isFinite(e.fireAt) && e.fireAt > 0 && e.fireAt < Date.now() + MAX_AHEAD_MS)
+        .sort((a, b) => a.fireAt - b.fireAt)
+        .slice(0, MAX_EVENTS);
       await this.state.storage.put('subscription', body.subscription);
       await this.state.storage.put('events', events);
       if (events.length > 0) {
@@ -137,7 +148,7 @@ export class PushTimer {
       const events = (await this.state.storage.get('events')) || [];
       const remaining = events.filter((e) => e.kind !== body.kind);
       if (remaining.length === 0) {
-        await this.state.storage.delete('events');
+        await this.state.storage.deleteAll();
         await this.state.storage.deleteAlarm();
       } else {
         await this.state.storage.put('events', remaining);
@@ -163,26 +174,26 @@ export class PushTimer {
     const due = events.filter((e) => e.fireAt <= now + 50);
     const remaining = events.filter((e) => e.fireAt > now + 50);
 
-    for (let i = 0; i < due.length; i++) {
-      try {
-        await sendEmptyPush(subscription, this.env);
-      } catch (err) {
-        // Subscription invalid / expired — bail out, drop pending events.
-        if (err && err.status && (err.status === 404 || err.status === 410)) {
-          await this.state.storage.deleteAll();
-          await this.state.storage.deleteAlarm();
-          return;
-        }
-        // Other transient errors: best-effort, keep going.
-      }
-    }
-
+    // Commit the new state BEFORE any network await. fetch() opens the DO's
+    // input gate, so /schedule, /unschedule or /complete can run while a push
+    // is in flight; writing afterwards would clobber the newer timer.
     if (remaining.length > 0) {
       await this.state.storage.put('events', remaining);
       await this.state.storage.setAlarm(remaining[0].fireAt);
     } else {
-      await this.state.storage.delete('events');
-      await this.state.storage.deleteAlarm();
+      await this.state.storage.deleteAll();
+    }
+
+    for (let i = 0; i < due.length; i++) {
+      try {
+        await sendEmptyPush(subscription, this.env);
+      } catch (err) {
+        if (err && (err.status === 404 || err.status === 410)) {
+          await this.state.storage.deleteAll();
+          await this.state.storage.deleteAlarm();
+          return;
+        }
+      }
     }
   }
 }
@@ -197,6 +208,8 @@ async function sendEmptyPush(subscription, env) {
   console.log(`[push] -> ${url.host} at ${new Date(t0).toISOString()}`);
   const response = await fetch(subscription.endpoint, {
     method: 'POST',
+    redirect: 'manual',
+    signal: AbortSignal.timeout(5000),
     headers: {
       'TTL': '60',
       'Urgency': 'high',

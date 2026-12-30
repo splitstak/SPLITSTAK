@@ -1,0 +1,11 @@
+# Everything here is private unless listed: the Worker serves the repo root.
+# A new public file must be added below or it will 404 on splitstak.com.
+/*
+!/index.html
+!/manifest.json
+!/sw.js
+!/privacy.html
+!/icon-192.png
+!/icon-512.png
+!/icon-512-maskable.png
+!/favicon.ico

@@ -19,8 +19,9 @@ Single-file vanilla HTML/CSS/JS workout tracker. Live at https://splitstak.com.
 - Pushes to `main` auto-deploy to https://splitstak.com in ~30–60 seconds.
 - Custom domain at Cloudflare with auto-provisioned HTTPS. `www.splitstak.com` redirects to apex via a Cloudflare Redirect Rule.
 - Email jacob@splitstak.com via Fastmail (separate from hosting; MX/SPF/DKIM in Cloudflare DNS).
-- Repo files: `index.html`, `manifest.json`, `sw.js`, `privacy.html`, `icon-192.png`, `icon-512.png`, `icon-512-maskable.png`, `favicon.ico`, `wrangler.toml`, `README.md`, `CLAUDE.md`.
+- Repo files: `index.html`, `manifest.json`, `sw.js`, `privacy.html`, `icon-192.png`, `icon-512.png`, `icon-512-maskable.png`, `favicon.ico`, `wrangler.toml`, `.assetsignore`, `README.md`, `CLAUDE.md`.
 - Repo subdirectories: `mobile/` (Capacitor native Android — see Native Android section), `push-worker/` (Cloudflare Worker for Web Push — see Push notifications section).
+- `.assetsignore` is an allowlist of what the site publishes. Anything not listed there (docs, `push-worker/`, `mobile/`, `.git`) is not served; add new public files to it.
 - PWA support files (manifest, sw, icons) are separate files at repo root by browser requirement, but the app code itself stays in `index.html`.
 - `privacy.html` is the Play Store-required privacy policy at `https://splitstak.com/privacy.html`. Keep it in sync with what the app actually does — particularly the local-only data claim. Linked from a footer in the INFO tab.
 
@@ -146,12 +147,13 @@ All buttons attach via `addEventListener` inside render functions. Existing inli
 
 ```js
 state.workouts: { [dayKey]: { name, subtitle, day (MON/TUE/etc), rest?, restMessage?, exercises: [{id, name, target, isCardio?}] } }
-state.exerciseData: { [exerciseId]: { sets: [{w,r,d}], history: [{date, iso, summary, topWeight?, topReps?}], cardio?: {time, distance} } }
+state.exerciseData: { [exerciseId]: { sets: [{w,r,d,t?}], history: [{date, iso, summary, workout?, topWeight?, topReps?, topTime?}], cardio?: {time, distance, done} } }
 state.currentTab: 'info' | 'data' | 'reminders' | 'day'
 state.currentDay: dayKey for the day view
 state.acknowledged: bool (data warning acknowledgment)
 state.timerEnabled: bool
-state.timerDuration: 60 | 90 | 120 (seconds)
+state.timerDuration: 60 | 90 | 120 (seconds) | 'suggested'
+state.lastExportAt: 'YYYY-MM-DD' of the last CSV export (not in the CSV)
 ```
 
 Module-level (NOT persisted):
@@ -186,8 +188,8 @@ Dropdown to select day (sorted MON–SUN, full day names), workout exercises, "+
 ## Key behaviors
 
 - App always opens with the day tab pointing at TODAY's matching workout (`init()` always sets `state.currentDay = pickDefaultDay()`), regardless of what was last toggled.
-- SAVE DAY commits all exercises with logged sets to history. Re-saving the same day overwrites that day's history entry (matched by ISO date). Resets done-tickers but keeps weight/reps for continuity.
-- LAST TOP shows highest weight × reps from history (e.g., "170 × 8").
+- SAVE DAY commits all exercises with logged sets to history. Each entry is stamped `workout: dayKey`; re-saving the same workout in the same ISO week replaces only that workout's own entry (`isOwnWeekEntry`). Exercises are keyed by name, so one history list can hold entries from several days (e.g. Cardio) — never match on week or ISO date alone. Values carried over from another day, unticked and unchanged, are not logged. History is capped by `capHistory` (400, keeps the all-time best). Resets done-tickers but keeps weight/reps for continuity.
+- TOP shows the all-time highest weight × reps from history (e.g., "170 × 8"). The LAST line inside an expanded card shows the most recent entry.
 - NEW PR popup fires automatically when a save beats previous best (higher weight, OR same weight at higher reps).
 - Rest timer pops up when checking a set ✓ (not when unchecking). Counts down from selected duration. Auto-hides 3 sec after reaching 00:00.
 - **Day Assignment uses INDEPENDENT picks (no auto-swap).** Picking a workout already on another day clears that other day. The cleared day's row gets `.settings-row.conflict` (orange border + `accent-dim` bg) until the user picks a workout for it.
@@ -196,7 +198,7 @@ Dropdown to select day (sorted MON–SUN, full day names), workout exercises, "+
 - Day Assignment dropdown options show ONLY the workout name (e.g., "PUSH"). They do not include "— on TUE" suffixes.
 - CONFIRM button is `.data-btn.primary` (orange) and is disabled until `pendingDayAssignment` is dirty AND every day has a workout. Pressing CONFIRM commits to `state.workouts[k].day` and clears `pendingDayAssignment`. Navigating away from DATA + SETNG while `pendingDayAssignment` is non-null shows a `customAlert` ("CHANGES PENDING") and blocks navigation.
 - `pendingDayAssignment` is cleared on Reset, Import, and CONFIRM. It is not persisted.
-- Exercise names and targets are inline-editable via DOUBLE-click (single-click is reserved for opening/interacting with the row). Autocomplete suggests common lifts; selecting one auto-fills the rep range.
+- Exercise names and targets are inline-editable via LONG-PRESS (a tap is reserved for opening/interacting with the row). Renaming changes `exercise.id`, so the card must be re-rendered afterwards (`renderDayKeepingPlace`) or later input goes to the old record. Autocomplete suggests common lifts; selecting one auto-fills the rep range.
 - Deleting an exercise also removes its `state.exerciseData[id]` entry — but only if no other workout still references that id. Defensive cleanup against orphan data accumulation.
 - First launch shows acknowledgment modal that blocks navigation away from INFO until the user checks "I understand my data is local only." Modal copy references the CSV export/import flow.
 - Existing migration in `loadState` strips deprecated `cardio_sun` from `rest_sun.exercises` for older saves. Same migration also rewrites any legacy "Muay Thai" subtitle on `rest_wed` to "Light Cardio". Both must keep working.
@@ -205,7 +207,9 @@ Dropdown to select day (sorted MON–SUN, full day names), workout exercises, "+
 - Top tabs slide up behind the SPLITSTAK header when scrolling down (via `.tabs-hidden` added by `setupScrollHidableTabs()`), and slide back when scrolling up or near the top of the page.
 - **`stopTimerAudio()` ordering is load-bearing.** It MUST set `audioSession.type = 'auto'` BEFORE pausing any `<audio>` element and BEFORE tearing down the muted-video keep-alive / MediaStream. Pausing first re-enters music-ducking and pauses background Spotify/podcast playback. Bug history: caught in May 2026 — do not "tidy up" this function by reordering its cleanup.
 - **SUGGESTED rest timer.** `getSuggestedRestSec(exercise)` classifies an exercise by name/target heuristics and returns 60 / 90 / 120 / 180 seconds. Wired into the rest timer when the user picks the SUGGESTED option in SETTINGS. Keep the classifier conservative — when in doubt, fall through to 90s. Do not surface the picked seconds as if it were an authored field on the exercise; it's recomputed each timer fire.
-- **NOTES per exercise.** Each exercise row has a NOTES button that toggles a textarea bound to `state.exerciseData[id].notes`. Notes are included in CSV export/import and survive day re-saves. The textarea uses Inter (prose), not JetBrains Mono.
+- **NOTES per exercise.** Each exercise row has a NOTES button that toggles a textarea bound to `state.workouts[day].exercises[i].notes`. Notes are included in CSV export/import (`NOTES` column in EXERCISES) and survive day re-saves.
+- **Widget/watch bridge ordering is load-bearing.** Queued native actions are drained before every publish, and nothing publishes until the first drain in `init()` completes; publishing first reverts taps made on the widget. `splitstak_widget_day` in localStorage records which day the widget is showing so a late SAVE DAY is filed correctly.
+- **Unreadable saves** are copied to `liftlog_data_v2_corrupt` before defaults replace them.
 - **Native bridge bailout.** When `window.Capacitor` is truthy, the app is running inside the Capacitor WebView, not a regular browser. `schedulePushBeeps` MUST short-circuit to `window.Capacitor.Plugins.SplitstakWidget.scheduleRestComplete` instead of calling the Cloudflare Web Push backend — native uses AlarmManager for lock-screen alerts. The Android install-nudge banner (when added) must also hide when `window.Capacitor` is truthy.
 
 ## Backup / restore
@@ -285,7 +289,7 @@ NEVER commit `keystore.properties`. NEVER paste its contents into chat — if le
 - Durable Objects schedule the rest-timer alerts (`/schedule`, `/complete`, `/unschedule` endpoints).
 - Two notification bodies: `⚠ 10 seconds left` (~50s into a 60s timer) and `✓ Rest complete` (~60s).
 
-`sw.js` handles the inbound `push` event, looks up the timer phase from IndexedDB, and shows the right body. When `sw.js` changes in a behavior-affecting way (push handler, cache name, etc.), bump the cache name (currently `splitstak-v4`) so existing clients pick up the new SW on the next visit.
+`sw.js` handles the inbound `push` event, looks up the timer phase from IndexedDB, and shows the right body. When `sw.js` changes in a behavior-affecting way (push handler, cache name, etc.), bump the cache name (currently `splitstak-v5`) so existing clients pick up the new SW on the next visit.
 
 The native Android app **does not use this backend**. It uses `AlarmManager` via the `SplitstakWidget` Capacitor plugin for lock-screen alerts. See the "Native bridge bailout" entry under Key behaviors.
 
