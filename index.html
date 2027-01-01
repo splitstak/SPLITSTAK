@@ -4742,14 +4742,33 @@
     if (['confirmModal', 'ackModal', 'prPopup'].some(id => document.getElementById(id).classList.contains('show'))) return;
     for (const [key, w] of Object.entries(state.workouts)) {
       if (!w.session || w.session.iso >= localIsoDate() || Date.now() - w.session.at <= SESSION_GAP_MS) continue;
-      if (!(w.exercises || []).some(hasTicks)) { clearEditMarks(w); continue; }
+      if (!(w.exercises || []).some(hasTicks)) {
+        // Typed but never ticked. Done yesterday, on this workout's own day, it
+        // keeps its date for a late SAVE DAY; otherwise it was typing ahead.
+        const y = new Date(); y.setDate(y.getDate() - 1);
+        const wasItsDay = w.session.iso === localIsoDate(y) &&
+          w.day === ['SUN','MON','TUE','WED','THU','FRI','SAT'][y.getDay()];
+        if (!wasItsDay) clearEditMarks(w);
+        continue;
+      }
       const [, mo, d] = w.session.iso.split('-');
       const ok = await customConfirm(
-        `You ticked sets in ${w.name.toUpperCase()} on ${mo}/${d} but never pressed SAVE DAY. Save that workout now, dated ${mo}/${d}?\n\nCancel leaves the ticks where they are.`,
-        'UNSAVED WORKOUT');
+        `You ticked sets in ${w.name.toUpperCase()} on ${mo}/${d} but never pressed SAVE DAY. Save that workout now, dated ${mo}/${d}?\n\nDON'T SAVE clears the ticks. Your numbers stay in the boxes.`,
+        'UNSAVED WORKOUT', { ok: 'SAVE', cancel: "DON'T SAVE" });
+      if (ok === null) return; // Escape: ask again next time
       if (state.workouts[key] !== w || !w.session) continue;
       if (ok) finishDay(key, new Date(w.session.at));
-      else { clearEditMarks(w); saveState(); }
+      else {
+        // Left ticked, they would be logged as done in the next session.
+        (w.exercises || []).forEach(ex => {
+          const data = state.exerciseData[ex.id] || {};
+          (data.sets || []).forEach(x => { x.d = false; });
+          if (data.cardio) data.cardio.done = false;
+        });
+        clearEditMarks(w);
+        saveState();
+        renderContent();
+      }
     }
   }
 
@@ -5016,7 +5035,7 @@
 
     // The toast alone is easy to miss when a number the user typed was dropped.
     const warned = fromButton && halfFilled.length
-      ? customAlert(`A ticked set needs both weight and reps, so one or more sets were not logged for:\n\n${halfFilled.join('\n')}\n\nFill in the missing number and press SAVE DAY again.`, 'SET NOT LOGGED')
+      ? customAlert(`A ticked set needs both weight and reps, so one or more sets were not logged for:\n\n${halfFilled.join('\n')}\n\nFill in the missing number and press SAVE DAY again.${blankTicks ? '\n\nOther ticked sets had no numbers at all and were skipped.' : ''}`, 'SET NOT LOGGED')
       : Promise.resolve();
 
     // Show PR popup after a brief delay so the toast doesn't compete

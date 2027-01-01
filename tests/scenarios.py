@@ -151,6 +151,18 @@ def t_forgotten_save_cancel_asks_once(a):
 def t_typing_replaces_old_number(a):
     a.set(B, 0, 147.5, 8, tick=False); x = a.card(B).locator('[data-field=w]').first; a.card(I); x.click(); a.p.clock.run_for(50); a.p.keyboard.type('150'); eq(x.input_value(), '150')
 def t_saved_next_morning_keeps_its_day(a): a.set(B, 0, 100, 8); a.at('2027-01-05 07:30', False); a.save(); eq(a.hist(b)[0][0], '2027-01-04')
+def t_forgotten_save_dont_save_clears_ticks(a):
+    a.set(B, 0, 100, 8); a.at('2027-01-05 17:00'); a.p.click('#confirmCancelBtn'); a.wait(); d = a.saved()['exerciseData'][b]['sets'][0]; eq((d['d'], d['w']), (False, '100'))
+def t_forgotten_save_escape_asks_again(a):
+    a.set(B, 0, 100, 8); a.at('2027-01-05 17:00'); a.p.keyboard.press('Escape'); a.at('2027-01-06 17:00'); assert 'UNSAVED' in a.title()
+def t_never_ticks_saves_next_morning(a):
+    a.set(B, 0, 100, 8, tick=False); a.at('2027-01-05 08:00'); a.go('MONDAY'); a.save(); eq(a.title(), ''); eq(a.hist(b), [('2027-01-04', '100×8', 'push')])
+def t_typed_night_before_is_dated_when_trained(a):
+    a.at('2027-01-03 18:00'); a.go('MONDAY'); a.set(B, 0, 100, 8, tick=False); a.at('2027-01-04 17:00'); a.day(); a.save(); eq(a.hist(b), [('2027-01-04', '100×8', 'push')])
+def t_half_filled_popup_mentions_blank_ticks(a): a.set(B, 0, 45, 8); a.set(B, 1, None, 6); a.set(I, 0); a.save(); assert 'no numbers at all' in a.title(), a.title()
+def t_late_night_save_then_correct_is_one_entry(a):
+    a.at('2027-01-03 23:40'); a.go('FRIDAY'); n = a.p.locator('.exercise[data-mode=reps] .exercise-name').first.inner_text(); a.set(n, 0, 100, 8); a.at('2027-01-04 00:10', False); a.save(); a.set(n, 0, 105, tick=False); a.save()
+    h = [x for d in a.saved()['exerciseData'].values() for x in d['history']]; eq([(x['iso'], x['summary']) for x in h], [('2027-01-03', '105×8')])
 def t_typing_ahead_is_dated_when_trained(a):
     a.set(B, 0, 100, 8, tick=False); a.at('2027-01-11 17:00'); eq(a.title(), ''); a.day(); a.set(B, 0); a.save(); eq(a.hist(b), [('2027-01-11', '100×8', 'push')])
 def t_mistap_on_blank_set_leaves_nothing(a):

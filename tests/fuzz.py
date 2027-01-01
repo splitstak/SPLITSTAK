@@ -99,7 +99,7 @@ class Run:
     def modal1(self, ok):
         r = self.js("""const open=id=>document.getElementById(id).classList.contains('show');
           if(open('prPopup')){document.getElementById('prDismissBtn').click();return 'pr'}
-          if(open('confirmModal')){if(/UNSAVED/.test(document.getElementById('confirmTitle').textContent))a=false;document.getElementById(a||document.getElementById('confirmCancelBtn').style.display==='none'?'confirmOkBtn':'confirmCancelBtn').click();return 'confirm'}
+          if(open('confirmModal')){if(/UNSAVED/.test(document.getElementById('confirmTitle').textContent)){a=false;(window.__asked=window.__asked||[]).push(document.getElementById('confirmBody').textContent)}document.getElementById(a||document.getElementById('confirmCancelBtn').style.display==='none'?'confirmOkBtn':'confirmCancelBtn').click();return 'confirm'}
           return null""", ok)
         self.settle(); return r
 
@@ -234,6 +234,14 @@ class Run:
         return True
     def do_reload(self, before):
         self.note('reload'); self.pg.reload(); self.settle(300); self.modal(); self.day()
+        # DON'T SAVE clears the ticks of the workout it asked about, and nothing else.
+        for text in self.js('return window.__asked||[]'):
+            for w in before['workouts'].values():
+                if f"ticked sets in {w['name'].upper()} on " not in text: continue
+                for e in w['exercises']:
+                    d = before['exerciseData'].get(e['id'], {})
+                    for x in d.get('sets', []): x['d'] = False
+                    if d.get('cardio'): d['cardio']['done'] = False
         assert norm(before) == norm(self.saved()), 'reload changed saved data'
     def do_nextday(self, before):
         self.now = dt.datetime.fromtimestamp(self.js('return Date.now()') / 1000) + dt.timedelta(hours=self.rnd.choice([7, 24, 24, 48, 120]))
