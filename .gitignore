@@ -40,3 +40,4 @@ mobile/android/keystore.properties
 .DS_Store
 Thumbs.db
 *.log
+__pycache__/

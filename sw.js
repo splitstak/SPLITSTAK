@@ -3,7 +3,7 @@
 // Cache-first for static assets (icons, manifest) for instant loads.
 // App stays usable offline once index.html has been visited at least once.
 
-const CACHE_NAME = 'splitstak-v5';
+const CACHE_NAME = 'splitstak-v6';
 const PRECACHE = [
   '/',
   '/manifest.json',
@@ -124,17 +124,22 @@ self.addEventListener('fetch', (event) => {
     // error. Only good responses are cached, one copy per page.
     const isApp = url.pathname === '/' || url.pathname === '/index.html';
     const fromCache = () => caches.match(isApp ? '/' : url.pathname.replace(/\.html$/, '')).then((m) => m || caches.match('/'));
-    event.respondWith(
-      fetch(req).then((res) => {
-        if (res.status >= 500) return fromCache().then((m) => m || res);
-        if (res.ok && !res.redirected) {
-          const copy = res.clone();
-          const key = isApp ? '/' : url.pathname;
-          event.waitUntil(caches.open(CACHE_NAME).then((c) => c.put(key, copy)));
-        }
-        return res;
-      }).catch(() => fromCache().then((m) => m || Response.error()))
-    );
+    const fromNetwork = fetch(req).then((res) => {
+      if (res.status >= 500) return fromCache().then((m) => m || res);
+      if (res.ok && !res.redirected) {
+        const copy = res.clone();
+        const key = isApp ? '/' : url.pathname;
+        event.waitUntil(caches.open(CACHE_NAME).then((c) => c.put(key, copy)));
+      }
+      return res;
+    }).catch(() => fromCache().then((m) => m || Response.error()));
+    // Weak gym signal: after 3 s open the saved copy. The download carries on
+    // and is used next time.
+    const slow = new Promise((resolve) => setTimeout(resolve, 3000))
+      .then(() => isApp ? caches.match('/') : null)
+      .then((m) => m || fromNetwork);
+    event.waitUntil(fromNetwork);
+    event.respondWith(Promise.race([fromNetwork, slow]));
     return;
   }
 

@@ -52,6 +52,15 @@ setupScrollHidableTabs, tabs-hidden, top-tabs-main, top-tabs-day,
 stopTimerAudio, window.Capacitor, privacy.html
 ```
 
+## Automated tests (run before every push of `index.html`)
+
+Needs Python with Playwright (chromium). Neither test contacts the live site or the push worker.
+
+- `python tests/scenarios.py`: one named check per fixed bug. Add one for every bug you fix, and confirm it fails on the old code (`APP_ROOT=<folder with old index.html>`).
+- `python tests/fuzz.py`: random taps checked against rules that must always hold (nothing lost, right date, screen matches save, backup round-trips). `SEED`, `RUNS`, `STEPS` env vars; `python tests/fuzz.py <seed>` replays one run.
+
+If the same area needs patching a third time, simplify it instead.
+
 ## Change Log protocol — every push gets a new entry
 
 The CHANGE LOG card in the INFO tab is driven by a `CHANGELOG` array inside `renderInfo`. The array is ordered newest-first. The dropdown defaults to entry `[0]`.
@@ -188,9 +197,9 @@ Dropdown to select day (sorted MON–SUN, full day names), workout exercises, "+
 ## Key behaviors
 
 - App always opens with the day tab pointing at TODAY's matching workout (`init()` always sets `state.currentDay = pickDefaultDay()`), regardless of what was last toggled.
-- SAVE DAY commits all exercises with logged sets to history. Each entry is stamped `workout: dayKey`; re-saving the same workout in the same ISO week replaces only that workout's own entry (`isOwnWeekEntry`). Exercises are keyed by name, so one history list can hold entries from several days (e.g. Cardio) — never match on week or ISO date alone. Values carried over from another day, unticked and unchanged, are not logged. History is capped by `capHistory` (400, keeps the all-time best). Resets done-tickers but keeps weight/reps for continuity.
+- SAVE DAY commits all exercises with logged sets to history. Each entry is stamped `workout: dayKey`; re-saving the same workout in the same ISO week replaces only that workout's own entry (`isOwnWeekEntry`). Exercises are keyed by name, so one history list can hold entries from several days (e.g. Cardio) — never match on week or ISO date alone. **What gets logged:** if nothing in the workout is ticked, every filled box (people who never tick rely on this); if anything is ticked, only exercises ticked or typed in, and within a part-ticked exercise only its ticked or typed sets (`set.e`), unless the workout already has an entry this week. Each workout carries `session: {iso, at}` from its first tick/edit, so a save after midnight or the next morning keeps the day it was done; a session ticked but never saved is offered on the next open (`offerUnsavedSessions`). Ticking a blank set copies the one above (`set.cp`), and unticking removes the copy. SAVE DAY stops the rest timer. History is capped by `capHistory` (400, keeps the all-time best). Resets done-tickers but keeps weight/reps for continuity.
 - TOP shows the all-time highest weight × reps from history (e.g., "170 × 8"). The LAST line inside an expanded card shows the most recent entry.
-- NEW PR popup fires automatically when a save beats previous best (higher weight, OR same weight at higher reps).
+- NEW PR popup fires automatically when a save beats an earlier best (higher weight, OR same weight at higher reps). Never for a first entry, nor for re-saving the same top. Sets of 0 reps never count as a top.
 - Rest timer pops up when checking a set ✓ (not when unchecking). Counts down from selected duration. Auto-hides 3 sec after reaching 00:00.
 - **Day Assignment uses INDEPENDENT picks (no auto-swap).** Picking a workout already on another day clears that other day. The cleared day's row gets `.settings-row.conflict` (orange border + `accent-dim` bg) until the user picks a workout for it.
 - Floating workouts (those not assigned to any day in the pending state) get `.pick-needed` orange highlight on their dropdown options ONLY when at least one day is unassigned. The "— SELECT —" placeholder option also gets `.pick-needed` for unassigned days.
@@ -209,6 +218,8 @@ Dropdown to select day (sorted MON–SUN, full day names), workout exercises, "+
 - **SUGGESTED rest timer.** `getSuggestedRestSec(exercise)` classifies an exercise by name/target heuristics and returns 60 / 90 / 120 / 180 seconds. Wired into the rest timer when the user picks the SUGGESTED option in SETTINGS. Keep the classifier conservative — when in doubt, fall through to 90s. Do not surface the picked seconds as if it were an authored field on the exercise; it's recomputed each timer fire.
 - **NOTES per exercise.** Each exercise row has a NOTES button that toggles a textarea bound to `state.workouts[day].exercises[i].notes`. Notes are included in CSV export/import (`NOTES` column in EXERCISES) and survive day re-saves.
 - **Widget/watch bridge ordering is load-bearing.** Queued native actions are drained before every publish, and nothing publishes until the first drain in `init()` completes; publishing first reverts taps made on the widget. `splitstak_widget_day` in localStorage records which day the widget is showing so a late SAVE DAY is filed correctly.
+- **Pending renames must be flushed first.** A typed name commits 150 ms after blur; `flushPendingName()` runs at the start of `renderContent`, on any click elsewhere, and before SAVE DAY. Anything new that redraws or logs must not bypass it.
+- **Two open copies** share one save. `adoptDiskState()` takes the other copy's data on the `storage` event and when the page becomes visible; without it, the next save erases the other copy's work.
 - **Unreadable saves** are copied to `liftlog_data_v2_corrupt` before defaults replace them.
 - **Native bridge bailout.** When `window.Capacitor` is truthy, the app is running inside the Capacitor WebView, not a regular browser. `schedulePushBeeps` MUST short-circuit to `window.Capacitor.Plugins.SplitstakWidget.scheduleRestComplete` instead of calling the Cloudflare Web Push backend — native uses AlarmManager for lock-screen alerts. The Android install-nudge banner (when added) must also hide when `window.Capacitor` is truthy.
 
@@ -289,7 +300,7 @@ NEVER commit `keystore.properties`. NEVER paste its contents into chat — if le
 - Durable Objects schedule the rest-timer alerts (`/schedule`, `/complete`, `/unschedule` endpoints).
 - Two notification bodies: `⚠ 10 seconds left` (~50s into a 60s timer) and `✓ Rest complete` (~60s).
 
-`sw.js` handles the inbound `push` event, looks up the timer phase from IndexedDB, and shows the right body. When `sw.js` changes in a behavior-affecting way (push handler, cache name, etc.), bump the cache name (currently `splitstak-v5`) so existing clients pick up the new SW on the next visit.
+`sw.js` handles the inbound `push` event, looks up the timer phase from IndexedDB, and shows the right body. When `sw.js` changes in a behavior-affecting way (push handler, cache name, etc.), bump the cache name (currently `splitstak-v6`) so existing clients pick up the new SW on the next visit.
 
 The native Android app **does not use this backend**. It uses `AlarmManager` via the `SplitstakWidget` Capacitor plugin for lock-screen alerts. See the "Native bridge bailout" entry under Key behaviors.
 

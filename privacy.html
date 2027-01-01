@@ -45,7 +45,7 @@
     </header>
 
     <h1>Privacy Policy</h1>
-    <p class="meta">Last updated: 2026-05-10</p>
+    <p class="meta">Last updated: 2026-12-31</p>
 
     <p>SPLITSTAK is a workout tracker built with a single principle: your data lives on your device, not on a server. This policy explains what that actually means in practice, what limited information does leave your device, and your rights over it.</p>
     <p>This policy applies to the SPLITSTAK web app at <a href="https://splitstak.com">splitstak.com</a>, the SPLITSTAK Progressive Web App when installed via a web browser, and the SPLITSTAK Android application distributed through the Google Play Store. Where the policy says "the app," it means all three unless otherwise noted.</p>
@@ -58,17 +58,18 @@
     <ul>
       <li>Your workout plan (workout names, day assignments, exercises, target rep ranges)</li>
       <li>The sets, reps, weights, distances, and times you log</li>
-      <li>Workout history (one entry per day per workout)</li>
+      <li>Workout history (one entry per workout per week)</li>
       <li>Your settings — including the rest timer duration, whether the timer is enabled, and your widget step-size preferences</li>
       <li>An acknowledgement flag indicating you've read the in-app data warning</li>
     </ul>
-    <p>This data never leaves your device unless you actively export it (see "Backup and export" below). There is no SPLITSTAK account, no cloud sync, no analytics, and no advertising identifiers.</p>
+    <p>We never receive this data. It stays on your device unless you export it (see "Backup and export" below) or your phone's own backup copies it: if Android backup is turned on in your phone's settings, Android may include the app's data in the backup it keeps in your Google account. There is no SPLITSTAK account, no cloud sync, no analytics, and no advertising identifiers.</p>
 
     <h2>What we send off your device</h2>
-    <p>Two pieces of information are transmitted away from your device, and only when you opt in:</p>
+    <p>None of your workout data is sent anywhere. Three other things are transmitted when you use the app. The first happens only if you allow notifications; the other two are part of loading any web page:</p>
     <ul>
       <li><strong>Web Push subscription endpoint.</strong> If you grant notification permission so that rest-timer alerts can fire while your phone is locked, your browser generates a unique push subscription endpoint (a URL provided by your browser vendor's push service — Google FCM for Chrome, Mozilla Autopush for Firefox, Apple Push for Safari). The app sends this endpoint, along with the wall-clock times your warning and finish notifications should fire, to a small backend service operated for SPLITSTAK on Cloudflare Workers. The backend dispatches the notifications at those times and then forgets them. The endpoint is not linked to any account or personal identifier — it identifies a browser instance, not a person. You can revoke this at any time by disabling notification permission for SPLITSTAK in your phone or browser settings.</li>
       <li><strong>Standard web request metadata.</strong> Cloudflare, our hosting provider, automatically logs IP addresses and browser user-agent strings for the splitstak.com site and the push backend, as it does for any site it serves. We do not retain or analyze these logs ourselves; they are governed by <a href="https://www.cloudflare.com/privacypolicy/">Cloudflare's Privacy Policy</a>.</li>
+      <li><strong>Google Fonts.</strong> The app's lettering is loaded from Google Fonts, so Google receives your IP address and browser user-agent string when the fonts are downloaded. See <a href="https://policies.google.com/privacy">Google's Privacy Policy</a>.</li>
     </ul>
 
     <h2>What we do NOT collect</h2>

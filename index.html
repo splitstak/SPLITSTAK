@@ -11,7 +11,7 @@
 <meta name="theme-color" content="#0a0a0a">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=JetBrains+Mono:wght@400;500;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=JetBrains+Mono:wght@400;500;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" crossorigin>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
 
@@ -34,6 +34,7 @@
     font-family: 'Inter', sans-serif;
     min-height: 100vh;
     overscroll-behavior: none;
+    font-variant-emoji: text; /* keep ⚠ ✓ as plain symbols */
   }
 
   body {
@@ -83,6 +84,7 @@
   }
 
   .save-indicator.saved { color: var(--success); }
+  .save-indicator.warning { color: var(--accent); }
 
   /* Top tabs (INFO / DATA / REMINDERS / DAY) */
   .top-tabs {
@@ -197,7 +199,13 @@
     flex-direction: column;
     border-top: 1px solid var(--border);
     background: var(--bg);
+    /* Short screens: scroll the list itself so every day stays reachable. */
+    max-height: calc(100vh - 200px);
+    max-height: calc(100dvh - 200px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
+  .day-row-list .day-row { flex-shrink: 0; }
 
   .day-row-list .day-row {
     border-bottom: 1px solid var(--border);
@@ -317,8 +325,8 @@
     user-select: none;
   }
 
-  .exercise-name:hover {
-    background: var(--surface-2);
+  @media (hover: hover) {
+    .exercise-name:hover { background: var(--surface-2); }
   }
 
   .exercise-name.editing {
@@ -337,6 +345,8 @@
     margin-left: -4px;
     border-radius: 2px;
     display: inline-block;
+    min-width: 72px;   /* still pressable after the target is blanked */
+    min-height: 20px;
     -webkit-touch-callout: none;
     -webkit-user-select: none;
     user-select: none;
@@ -549,10 +559,12 @@
      Default hover bg --surface-2 is dark — high contrast against
      orange — but the dark text set above would disappear into it,
      so flip text back to --text light when the hover bg shows. */
-  .exercise.last-selected .exercise-name:hover,
-  .exercise.last-selected .exercise-target:hover {
-    background: var(--surface-2);
-    color: var(--text);
+  @media (hover: hover) {
+    .exercise.last-selected .exercise-name:hover,
+    .exercise.last-selected .exercise-target:hover {
+      background: var(--surface-2);
+      color: var(--text);
+    }
   }
   .exercise.last-selected .exercise-name.editing,
   .exercise.last-selected .exercise-target.editing {
@@ -1146,6 +1158,7 @@
     z-index: 1002;
     width: max-content;
     max-width: calc(100vw - 24px);
+    flex-wrap: wrap;
     align-items: center;
     gap: 10px;
     box-shadow: 0 8px 24px rgba(0,0,0,0.6);
@@ -1411,7 +1424,10 @@
     position: fixed;
     bottom: 24px;
     left: 50%;
-    transform: translateX(-50%) translateY(100px);
+    transform: translateX(-50%) translateY(240px);
+    width: max-content;
+    max-width: calc(100vw - 32px);
+    text-align: center;
     background: var(--accent);
     color: var(--bg);
     padding: 12px 24px;
@@ -2014,6 +2030,7 @@
       if (state.workouts[k]) state.workouts[k].day = d;
     });
     pendingDayAssignment = null;
+    state.currentDay = pickDefaultDay(); // the workout that was showing may have no day now
     saveState();
     renderTopTabs();
     renderContent();
@@ -2141,7 +2158,11 @@
     // Naming a just-added "New Exercise": whatever was already logged on it
     // belongs to the new name, not to the placeholder.
     const isPlaceholder = /^custom_\d+_\d+$/.test(oldId) || oldId === 'new_exercise';
-    if (isPlaceholder && state.exerciseData[oldId] && !state.exerciseData[newId] && !isExerciseReferenced(oldId)) {
+    const target = state.exerciseData[newId];
+    const targetEmpty = !target || (!(target.history || []).length &&
+      !(target.sets || []).some(x => x.w || x.r || x.t) &&
+      !(target.cardio && (target.cardio.time || target.cardio.distance)));
+    if (isPlaceholder && state.exerciseData[oldId] && targetEmpty && !isExerciseReferenced(oldId)) {
       state.exerciseData[newId] = state.exerciseData[oldId];
       delete state.exerciseData[oldId];
     }
@@ -2165,6 +2186,7 @@
       w.name = String(w.name || '');
       w.subtitle = String(w.subtitle || '');
       w.exercises = Array.isArray(w.exercises) ? w.exercises.filter(isObj) : [];
+      if (w.session && !(isObj(w.session) && /^\d{4}-\d\d-\d\d$/.test(w.session.iso) && w.session.at > 0)) delete w.session;
     }
     if (s.workouts && !Object.keys(s.workouts).length) delete s.workouts;
     for (const id in s.exerciseData || {}) {
@@ -2183,6 +2205,7 @@
     let raw = null;
     try {
       raw = localStorage.getItem(STORAGE_KEY);
+      lastDiskText = raw;
       storageReadable = true;
     } catch (e) {
       state = getDefaultState();
@@ -2279,19 +2302,41 @@
     return fresh;
   }
 
+  // Another open copy of the app (second tab, or installed app + browser) saved.
+  // Take its data, or this copy's next save would erase it.
+  let lastDiskText = null;
+  function adoptDiskState() {
+    let text = null;
+    try { text = localStorage.getItem(STORAGE_KEY); } catch (e) { return; }
+    if (!text || text === lastDiskText) return;
+    try { sanitizeState(JSON.parse(text)); } catch (e) { return; }
+    const { currentDay, currentTab } = state;
+    loadState();
+    state.currentDay = state.workouts[currentDay] ? currentDay : pickDefaultDay();
+    state.currentTab = currentTab;
+    if (pendingDayAssignment && Object.values(pendingDayAssignment).some(k => k && !state.workouts[k])) pendingDayAssignment = null;
+    renderTopTabs();
+    renderContentWhenIdle();
+    showRestPopup();
+  }
+
   function saveState() {
     if (!storageWorks && storageReadable) storageWorks = tryLocalStorage(); // space may have been freed
     if (!storageWorks) {
-      updateSaveIndicator('warning', '⚠ In-memory only — back up your data');
-      return;
+      updateSaveIndicator('warning', '⚠ Not saving — export your data');
+      return false;
     }
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      const text = JSON.stringify(state);
+      localStorage.setItem(STORAGE_KEY, text);
+      lastDiskText = text;
       updateSaveIndicator('saved', '● Auto-saved');
       publishWidgetSnapshot();
+      return true;
     } catch (e) {
-      updateSaveIndicator('warning', '⚠ Save failed');
+      updateSaveIndicator('warning', '⚠ Not saving — export your data');
       console.error('Save failed:', e);
+      return false;
     }
   }
 
@@ -2308,7 +2353,7 @@
     };
     if (!state.currentDay || !state.workouts || !state.workouts[state.currentDay]) return empty;
     const day = state.workouts[state.currentDay];
-    if (day.rest) return { ...empty, currentDay: state.currentDay, currentDayLabel: day.name };
+    if (day.rest && !(day.exercises || []).length) return { ...empty, currentDay: state.currentDay, currentDayLabel: day.name };
 
     const exercises = (day.exercises || []).map(e => {
       const data = state.exerciseData[e.id] || {};
@@ -2318,7 +2363,7 @@
       // TOP value on the parent row and as the "prev best" baseline the
       // wear app compares against for PR detection. Falls back to lastEntry
       // when history is empty (so cardio with only a cardio.time still works).
-      const bestEntry = getAllTimeBest(history) || lastEntry;
+      const bestEntry = getAllTimeBest(history, exerciseMode(e)) || lastEntry;
       if (e.isCardio) {
         const cardio = data.cardio || { time: '', distance: '', done: false };
         return {
@@ -2439,6 +2484,7 @@
     if (a.type === 'dismiss_rest') {
       // Queued for an earlier timer — must not cancel the one running now.
       if (a.ts && state.restStartedAt && a.ts < state.restStartedAt) return false;
+      if (state.restEndsAt != null && state.restEndsAt - Date.now() > 1000) stopTimerAudio();
       state.restEndsAt = null;
       return true;
     }
@@ -2461,6 +2507,8 @@
     const data = isCardioAction ? getCardioData(a.exerciseId) : getExerciseData(a.exerciseId);
     const fmt = (v) => String(Math.round(v * 100) / 100);
     data.editedFor = getWidgetDayKey();
+    touchSession(data.editedFor, a.ts || Date.now());
+    if (/^inc_(hold|weight|reps)$/.test(a.type) && data.sets && data.sets[a.setIdx]) data.sets[a.setIdx].e = true;
     if (a.type === 'inc_time') {
       if (!data.cardio) return false;
       const cur = parseFloat(data.cardio.time || '0') || 0;
@@ -2513,6 +2561,20 @@
     return false;
   }
 
+  // First open after an update from a version that didn't record the widget's
+  // day: take the workout that holds the exercises that were tapped.
+  function guessWidgetDay(actions) {
+    try { if (localStorage.getItem(WIDGET_DAY_KEY)) return; } catch (e) { return; }
+    const ids = actions.map(a => a && a.exerciseId).filter(Boolean);
+    let best = null, bestScore = 0;
+    for (const [k, w] of Object.entries(state.workouts)) {
+      const own = new Set((w.exercises || []).map(x => x.id));
+      const score = ids.filter(id => own.has(id)).length;
+      if (score > bestScore) { best = k; bestScore = score; }
+    }
+    if (best) { try { localStorage.setItem(WIDGET_DAY_KEY, best); } catch (e) {} }
+  }
+
   async function drainWidgetActions() {
     const plugin = getWidgetPlugin();
     if (!plugin) return;
@@ -2520,6 +2582,7 @@
       const ret = await plugin.drainPendingActions();
       const actions = (ret && ret.actions) || [];
       if (!actions.length) return;
+      guessWidgetDay(actions);
       let mutated = false;
       for (const a of actions) {
         // One bad action must not take the rest of the queue down with it.
@@ -2539,7 +2602,7 @@
     const el = document.getElementById('saveIndicator');
     if (el) {
       el.textContent = text;
-      el.className = 'save-indicator ' + (type === 'saved' ? 'saved' : '');
+      el.className = 'save-indicator ' + (type === 'saved' ? 'saved' : 'warning');
     }
   }
 
@@ -2587,7 +2650,7 @@
   // — fields populated only when relevant). Replaces the older "show the
   // most recent save's top" UX with "show the best you've ever hit",
   // which is what the LAST TOP / TOP row is actually trying to convey.
-  function getAllTimeBest(history) {
+  function getAllTimeBest(history, mode) {
     if (!Array.isArray(history) || history.length === 0) return null;
     let bestWeight = -Infinity;
     let bestRepsAtWeight = 0;
@@ -2598,6 +2661,7 @@
     let hasTime = false;
     for (const h of history) {
       if (h.topWeight !== undefined) {
+        if (h.topReps <= 0) continue; // failed lift saved by an older version
         hasWeight = true;
         const hw = h.topWeight;
         const hr = h.topReps || 0;
@@ -2615,7 +2679,10 @@
       }
     }
     const out = {};
-    if (hasWeight) {
+    if (mode === 'bodyweight') {
+      // Weighted entries under the same name are a different measure.
+      if (hasBodyweight) out.topReps = bestBodyweightReps;
+    } else if (hasWeight) {
       out.topWeight = bestWeight;
       out.topReps = bestRepsAtWeight;
     } else if (hasBodyweight) {
@@ -2760,6 +2827,7 @@
 
   // ============ CONTENT RENDER ============
   function renderContent() {
+    flushPendingName();
     const content = document.getElementById('content');
     if (state.currentTab === 'info') renderInfo(content);
     else if (state.currentTab === 'data') renderData(content);
@@ -2785,19 +2853,19 @@
     const TUTORIAL_TOPICS = {
       daily_use: {
         title: 'DAILY USE',
-        body: `<p>The day tab opens to today. Tap any exercise to expand it. Enter weight + reps, tap the circle to mark a set done. Tapping the circle on a blank set copies the set above it. Use <strong>+ SET</strong> and <strong>− SET</strong> to change how many sets you do.</p><p>Hit <strong>SAVE DAY</strong> when finished — sets log to history, tickers reset, weights and reps stay.</p>`
+        body: `<p>The day tab opens to today. Tap any exercise to expand it. Enter weight + reps, tap the circle to mark a set done. Tapping the circle on a blank set copies the set above it. Use <strong>+ SET</strong> and <strong>− SET</strong> to change how many sets you do.</p><p>Hit <strong>SAVE DAY</strong> when finished — ticked sets log to history, tickers reset, weights and reps stay for next time.</p>`
       },
       editing: {
         title: 'EDITING EXERCISES',
-        body: `<p>Long-press any exercise <strong>name</strong> or <strong>target</strong> to edit. Suggestions appear right under what you type — picking one auto-fills the target and switches the card to the right input style (weight + reps, hold time, or just reps).</p><p>Use <strong>+ ADD EXERCISE</strong> to add a custom lift. <strong>DELETE</strong> inside an expanded exercise removes it.</p>`
+        body: `<p>Long-press any exercise <strong>name</strong> or <strong>target</strong> to edit. Suggestions appear right under what you type — picking one auto-fills the target and switches the card to the right input style (weight + reps, hold time, or just reps).</p><p>Use <strong>+ ADD EXERCISE</strong> to add a custom lift. <strong>DELETE</strong> inside an expanded exercise removes it.</p><p>History belongs to the exercise <strong>name</strong>. Renaming a lift starts a new history; changing the name back brings the old one back.</p>`
       },
       save_day: {
         title: 'SAVE DAY BEHAVIOR',
-        body: `<p>One history entry per workout per week. Re-saving the same workout in the same week — even across midnight — updates that entry instead of adding a duplicate. An exercise you do on two different days gets an entry for each.</p><p><strong>TOP</strong> shows your all-time highest weight × reps (or top hold time / top reps for time and bodyweight modes). A <strong>NEW PR</strong> popup fires when you beat your previous best.</p><p>Each row in the history list has a small <strong>DEL</strong> button. Tap it to permanently remove that single entry — useful for cleaning up bad saves.</p>`
+        body: `<p>One history entry per workout per week. Re-saving the same workout in the same week — even across midnight — updates that entry instead of adding a duplicate. An exercise you do on two different days gets an entry for each.</p><p>If you ticked anything, only exercises you ticked or changed are logged. If you never use the circles, everything in the boxes is logged.</p><p><strong>TOP</strong> shows your all-time highest weight × reps (or top hold time / top reps for time and bodyweight modes). A <strong>NEW PR</strong> popup fires when you beat your previous best.</p><p>Each row in the history list has a small <strong>DEL</strong> button. Tap it to permanently remove that single entry — useful for cleaning up bad saves.</p>`
       },
       reorder: {
         title: 'REORDERING WORKOUT DAYS',
-        body: `<p>DATA + SETNG → <strong>Day Assignment</strong>. Independently pick a workout for each weekday. Picking a workout already on another day frees that day for a new pick — the freed day shows in orange until you pick a new workout.</p><p>Press <strong>CONFIRM</strong> to lock changes. You can't leave DATA + SETNG until every day has a workout and CONFIRM is pressed.</p>`
+        body: `<p>DATA + SETNG → <strong>Day Assignment</strong>. Independently pick a workout for each weekday. Picking a workout already on another day frees that day for a new pick — the freed day shows in orange until you pick a new workout.</p><p>Press <strong>CONFIRM</strong> to lock changes. Once you change a day, you can't leave DATA + SETNG until every day has a workout and CONFIRM is pressed.</p>`
       },
       reset: {
         title: 'RESET TO DEFAULTS',
@@ -2809,6 +2877,23 @@
     // Change log — newest entry first. When pushing a new index.html with changes,
     // prepend a new { date, changes: [...] } object to the front of this array.
     const CHANGELOG = [
+      {
+        date: '2026-12-31',
+        changes: [
+          'SAVE DAY only logs what you did. If you tick sets, exercises you skipped no longer get logged with last week\'s numbers.',
+          'Forgot to press SAVE DAY? The app asks next time you open it, and files the workout under the day you did it. Workouts that run past midnight also keep their date.',
+          'SAVE DAY stops the rest timer, and tells you when a ticked set was missing a number.',
+          'NEW PR now only appears when you beat an earlier best, and a set of 0 reps no longer counts as your TOP.',
+          'Tapping a filled weight or reps box selects the number, so you can type straight over it.',
+          'Exercise search understands everyday wording like "pull up", "squats" and "bicep curl".',
+          'Suggested rest is now right for pushdowns, face pulls, and lifts typed as just Squat, Bench Press or Deadlift.',
+          'The app opens within a few seconds on a weak signal, and rest beeps work with notifications turned off.',
+          'Rest days you rename can now hold exercises, and every day has + ADD EXERCISE.',
+          'Having the app open in two places no longer erases workouts saved in the other one.',
+          'Android app: sets ticked on the watch show up while the phone app is open.',
+          'Plus smaller fixes to renaming, small screens, large text, backups and the privacy policy.'
+        ]
+      },
       {
         date: '2026-12-30',
         changes: [
@@ -2970,7 +3055,7 @@
       <div class="info-section">
         <h3>TUTORIAL</h3>
         <p style="font-size: 12px; color: var(--text-dim); margin-bottom: 12px;">Pick a topic to read.</p>
-        <select class="day-dropdown" id="tutorialTopicSelect" style="margin-bottom: 14px;">
+        <select class="day-dropdown" id="tutorialTopicSelect" aria-label="Tutorial topic" style="margin-bottom: 14px;">
           ${Object.entries(TUTORIAL_TOPICS).map(([k, t]) => `<option value="${k}">${t.title}</option>`).join('')}
         </select>
         <div id="tutorialBody"></div>
@@ -2979,7 +3064,7 @@
       <div class="info-section">
         <h3>CHANGE LOG</h3>
         <p style="font-size: 12px; color: var(--text-dim); margin-bottom: 12px;">Pick a date to see what changed.</p>
-        <select class="day-dropdown" id="changelogDateSelect" style="margin-bottom: 14px;">
+        <select class="day-dropdown" id="changelogDateSelect" aria-label="Change log date" style="margin-bottom: 14px;">
           ${CHANGELOG.map(e => `<option value="${e.date}">${e.date}</option>`).join('')}
         </select>
         <div id="changelogBody"></div>
@@ -3063,7 +3148,7 @@
         <div class="settings-row ${isUnassigned ? 'conflict' : ''}">
           <div class="label" style="font-family: 'Bebas Neue', sans-serif; font-size: 18px; letter-spacing: 0.08em;">${DAY_FULL_NAMES[d] || d}</div>
           <div class="controls">
-            <select class="day-assign" data-weekday="${d}">
+            <select class="day-assign" data-weekday="${d}" aria-label="${DAY_FULL_NAMES[d]} workout">
               ${isUnassigned ? '<option value="" selected class="pick-needed">— SELECT —</option>' : ''}
               ${optionsHtml}
             </select>
@@ -3097,20 +3182,20 @@
         <div class="settings-row">
           <div class="label">Rest Timer</div>
           <div class="controls">
-            <select id="timerDurationSelect" ${state.timerEnabled ? '' : 'disabled'}>
+            <select id="timerDurationSelect" aria-label="Rest timer length" ${state.timerEnabled ? '' : 'disabled'}>
               <option value="60" ${state.timerDuration === 60 ? 'selected' : ''}>60 sec</option>
               <option value="90" ${state.timerDuration === 90 ? 'selected' : ''}>90 sec</option>
               <option value="120" ${state.timerDuration === 120 ? 'selected' : ''}>120 sec</option>
               <option value="suggested" ${state.timerDuration === 'suggested' ? 'selected' : ''}>Suggested</option>
             </select>
             <label class="toggle-switch">
-              <input type="checkbox" id="timerEnabledToggle" ${state.timerEnabled ? 'checked' : ''}>
+              <input type="checkbox" id="timerEnabledToggle" aria-label="Rest timer on" ${state.timerEnabled ? 'checked' : ''}>
               <span class="slider"></span>
             </label>
           </div>
         </div>
         <p style="font-size: 12px; color: var(--text-dim); margin-top: 8px; margin-bottom: 8px;">When on, a timer pops up after each completed set. Dismiss anytime.</p>
-        <p style="font-size: 12px; color: var(--text-dim); margin-bottom: 16px;">Lock-screen alerts (10-second warning + finish) play your phone's default notification chime. To pick a custom sound, open phone <strong>Settings → Apps → SPLITSTAK → Notifications</strong>, tap the channel, then choose <strong>Sound</strong>. Vibration is in the same place.</p>
+        <p style="font-size: 12px; color: var(--text-dim); margin-bottom: 16px;">Lock-screen alerts (10-second warning + finish) play your phone's default notification chime. On Android, to pick a custom sound, open phone <strong>Settings → Apps → SPLITSTAK → Notifications</strong>, tap the channel, then choose <strong>Sound</strong>. Vibration is in the same place.</p>
 
         ${isNativeApp ? `<div style="border-top: 1px solid var(--border); padding-top: 14px; margin-top: 6px;">
           <div style="font-family: 'Bebas Neue', sans-serif; font-size: 16px; letter-spacing: 0.08em; color: var(--accent); margin-bottom: 4px;">LOCK-SCREEN WIDGET</div>
@@ -3172,9 +3257,9 @@
 
         <div style="border-top: 1px solid var(--border); padding-top: 14px; margin-top: 14px;">
           <div style="font-family: 'Bebas Neue', sans-serif; font-size: 16px; letter-spacing: 0.08em; color: var(--accent); margin-bottom: 4px;">DAY ASSIGNMENT</div>
-          <p style="font-size: 12px; color: var(--text-dim); margin-bottom: 12px;">Independently pick a workout for each weekday. Each workout can only sit on one day at a time — picking a workout that's already on another day frees that day up so you can reassign it. Press CONFIRM to lock changes in. You can't leave this page until every day has its own workout and CONFIRM is pressed.</p>
+          <p style="font-size: 12px; color: var(--text-dim); margin-bottom: 12px;">Independently pick a workout for each weekday. Each workout can only sit on one day at a time — picking a workout that's already on another day frees that day up so you can reassign it. Press CONFIRM to lock changes in. Once you change a day, you can't leave this page until every day has its own workout and CONFIRM is pressed.</p>
           ${dayRowsHtml}
-          <button class="data-btn full primary" id="confirmDayAssignBtn" style="margin-top: 12px;" ${confirmBtnDisabled ? 'disabled' : ''}>${confirmBtnText}</button>
+          <button class="data-btn full primary" id="confirmDayAssignBtn" style="margin-top: 12px; width: 100%;" ${confirmBtnDisabled ? 'disabled' : ''}>${confirmBtnText}</button>
         </div>
       </div>
 
@@ -3274,8 +3359,16 @@
           const currentName = state.workouts[currentKey] ? state.workouts[currentKey].name : '';
           const newName = await customPrompt('Type a name for this workout (e.g., CHEST/TRI).', 'CUSTOM WORKOUT NAME', currentName);
           if (newName && state.workouts[currentKey]) {
-            state.workouts[currentKey].name = newName;
+            const renamed = state.workouts[currentKey];
+            if (newName !== renamed.name) {
+              // The old subtitle and rest-day message describe the old workout.
+              renamed.name = newName;
+              renamed.subtitle = '';
+              renamed.rest = false;
+              renamed.restMessage = '';
+            }
             saveState();
+            renderTopTabs();
           }
           renderContent();
           return;
@@ -3306,6 +3399,7 @@
         state.acknowledged = ack; // keep their acknowledgment
         migrateExerciseIdsToNameKeys(); // canonicalize fresh DEFAULT_WORKOUTS IDs
         pendingDayAssignment = null; // discard any in-progress day-assignment edits
+        try { localStorage.removeItem(CORRUPT_KEY); } catch (e) {}
         saveState();
         renderTopTabs();
         renderContent();
@@ -3351,6 +3445,7 @@
           <h2>REST</h2>
           <p>${escapeHtml(workout.restMessage || '')}</p>
         </div>
+        <button class="add-exercise" id="addExerciseBtn">+ Add Exercise</button>
       `;
       attachDayListeners();
       return;
@@ -3379,20 +3474,12 @@
     // ----- CARDIO (time + distance, single pair) -----
     if (mode === 'cardio') {
       const data = getCardioData(ex.id);
-      const bestEntry = getAllTimeBest(data.history);
+      const bestEntry = getAllTimeBest(data.history, mode);
       const lastSummary = (bestEntry && bestEntry.topTime !== undefined)
         ? `${bestEntry.topTime}m`
         : '—';
 
-      const historyHtml = data.history.length > 0
-        ? data.history.slice(-5).reverse().map((h, i) => `
-            <div class="history-entry">
-              <span class="date-col">${escapeHtml(h.date)}</span>
-              <span class="summary-col">${escapeHtml(h.summary)}</span>
-              <button class="history-del" data-action="delete-history" data-hidx="${data.history.length - 1 - i}" title="Delete this entry">DEL</button>
-            </div>
-          `).join('')
-        : '<div class="history-entry"><span>No history yet.</span></div>';
+      const historyHtml = historyRowsHtml(data.history, mode);
 
       const cardioDone = !!data.cardio.done;
       return `
@@ -3400,7 +3487,7 @@
           <div class="exercise-header" role="button" tabindex="0" aria-expanded="false">
             <div class="exercise-info">
               <div class="exercise-name" data-edit-name>${escapeHtml(ex.name)}</div>
-              <div class="exercise-target" data-edit-target>${escapeHtml(ex.target || 'time')}</div>
+              <div class="exercise-target" data-edit-target>${escapeHtml(ex.target || 'time + distance')}</div>
             </div>
             <div class="last-weight">
               <span class="label">Top</span>
@@ -3421,10 +3508,10 @@
                 <label>Distance (mi)</label>
                 <input type="number" inputmode="decimal" placeholder="mi" value="${escapeHtml(data.cardio.distance || '')}" data-cardio-field="distance" aria-label="Cardio distance">
               </div>
-              <button class="set-done cardio-done ${cardioDone ? 'done' : ''}" data-cardio-done>${cardioDone ? '✓' : '○'}</button>
+              <button class="set-done cardio-done ${cardioDone ? 'done' : ''}" data-cardio-done aria-label="Cardio done" aria-pressed="${cardioDone}">${cardioDone ? '✓' : '○'}</button>
             </div>
-            <textarea class="exercise-notes" data-action="edit-notes" placeholder="Notes...">${escapeHtml(ex.notes || '')}</textarea>
-            <button class="notes-toggle" data-action="toggle-notes">Notes</button>
+            <textarea class="exercise-notes" data-action="edit-notes" placeholder="Notes..." aria-label="Notes for ${escapeHtml(ex.name)}">${escapeHtml(ex.notes || '')}</textarea>
+            <button class="notes-toggle" data-action="toggle-notes">${notesLabel(ex)}</button>
             <button class="history-toggle" data-action="toggle-history">View History</button>
             <div class="history">
               ${historyHtml}
@@ -3437,7 +3524,7 @@
 
     // ----- TIME / BODYWEIGHT / REPS (set-based) -----
     const data = getExerciseData(ex.id);
-    const bestEntry = getAllTimeBest(data.history);
+    const bestEntry = getAllTimeBest(data.history, mode);
     let lastSummary;
     let lastLabel;
     if (mode === 'time') {
@@ -3507,15 +3594,7 @@
       `).join('');
     }
 
-    const historyHtml = data.history.length > 0
-      ? data.history.slice(-5).reverse().map((h, i) => `
-          <div class="history-entry">
-            <span class="date-col">${escapeHtml(h.date)}</span>
-            <span class="summary-col">${escapeHtml(h.summary)}</span>
-            <button class="history-del" data-action="delete-history" data-hidx="${data.history.length - 1 - i}" title="Delete this entry">DEL</button>
-          </div>
-        `).join('')
-      : '<div class="history-entry"><span>No history yet.</span></div>';
+    const historyHtml = historyRowsHtml(data.history, mode);
 
     const allSetsDone = data.sets.length > 0 && data.sets.every(s => s.d);
     return `
@@ -3541,8 +3620,8 @@
             <button class="set-count-btn" data-action="remove-set" ${data.sets.length <= 1 ? 'disabled' : ''}>− Set</button>
             <button class="set-count-btn" data-action="add-set" ${data.sets.length >= SETS_MAX ? 'disabled' : ''}>+ Set</button>
           </div>
-          <textarea class="exercise-notes" data-action="edit-notes" placeholder="Notes...">${escapeHtml(ex.notes || '')}</textarea>
-          <button class="notes-toggle" data-action="toggle-notes">Notes</button>
+          <textarea class="exercise-notes" data-action="edit-notes" placeholder="Notes..." aria-label="Notes for ${escapeHtml(ex.name)}">${escapeHtml(ex.notes || '')}</textarea>
+          <button class="notes-toggle" data-action="toggle-notes">${notesLabel(ex)}</button>
           <button class="history-toggle" data-action="toggle-history">View History</button>
           <div class="history">
             ${historyHtml}
@@ -3553,7 +3632,33 @@
     `;
   }
 
+  // Latest entries, plus the one TOP comes from — if that's a typo it has to be
+  // reachable to delete.
+  const HISTORY_SHOWN = 10;
+  function historyRowsHtml(history, mode) {
+    if (!history.length) return '<div class="history-entry"><span>No history yet.</span></div>';
+    const from = Math.max(0, history.length - HISTORY_SHOWN);
+    const rows = history.map((h, i) => i).slice(from).reverse();
+    const best = getAllTimeBest(history, mode);
+    const isBest = h => mode === 'bodyweight' ? h.topWeight === undefined && h.topReps === best.topReps
+      : mode === 'time' || mode === 'cardio' ? h.topTime === best.topTime
+      : h.topWeight === best.topWeight && (h.topReps || 0) === best.topReps;
+    if (best && !rows.some(i => isBest(history[i]))) {
+      const i = history.findIndex(isBest);
+      if (i >= 0) rows.push(i);
+    }
+    return rows.map(i => `
+      <div class="history-entry">
+        <span class="date-col">${escapeHtml(history[i].date)}</span>
+        <span class="summary-col">${escapeHtml(history[i].summary)}</span>
+        <button class="history-del" data-action="delete-history" data-hidx="${i}" title="Delete this entry">DEL</button>
+      </div>
+    `).join('');
+  }
+
   const SETS_MAX = 12;
+
+  function notesLabel(ex) { return (ex.notes || '').trim() ? 'Notes ✓' : 'Notes'; }
 
   // What was actually done last time, beside the all-time TOP on the header.
   function lastSessionHtml(history) {
@@ -3621,6 +3726,13 @@
 
     // Set inputs
     // Saved per keystroke: Android can kill the app before a blur ever fires.
+    // Tapping a filled box selects it, so typing replaces the old number
+    // instead of landing in the middle of it.
+    document.querySelectorAll('.set-row input, [data-cardio-field]').forEach(input => {
+      input.addEventListener('focus', () => setTimeout(() => {
+        if (document.activeElement === input) input.select();
+      }, 0));
+    });
     document.querySelectorAll('.set-row input').forEach(input => {
       input.addEventListener('input', handleSetChange);
       input.addEventListener('change', handleSetChange);
@@ -3641,7 +3753,13 @@
           data.sets = data.sets.filter(s => s !== last);
         }
         saveState();
+        // Keep focus on the button: restoring it by position would land in a
+        // neighbouring box and open the keyboard.
+        const { idx } = btn.closest('.exercise').dataset;
+        if (btn.contains(document.activeElement)) btn.blur();
         renderDayKeepingPlace();
+        const again = document.querySelector(`.exercise[data-idx="${idx}"] [data-action="${btn.dataset.action}"]`);
+        if (again) again.focus({ preventScroll: true });
       });
     });
 
@@ -3700,6 +3818,7 @@
         const ex = exerciseForCard(exerciseEl);
         if (!ex) return;
         ex.notes = e.target.value;
+        exerciseEl.querySelector('[data-action="toggle-notes"]').textContent = notesLabel(ex);
         saveState();
       });
     });
@@ -3726,7 +3845,7 @@
         renderContent();
         // Re-expand the same exercise and re-open its history list so the user
         // can delete more entries without re-navigating.
-        const card = document.querySelector(`.exercise[data-exercise="${exerciseId}"]`);
+        const card = document.querySelector(`.exercise[data-exercise="${CSS.escape(exerciseId)}"]`);
         if (card) {
           card.classList.add('expanded');
           card.querySelector('.exercise-header').setAttribute('aria-expanded', 'true');
@@ -3798,7 +3917,15 @@
     // Finish day
     const finishBtn = document.getElementById('finishDayBtn');
     if (finishBtn) {
-      finishBtn.addEventListener('click', () => finishDay());
+      finishBtn.addEventListener('click', async () => {
+        flushPendingName();
+        const day = state.currentDay;
+        // Collect sets just ticked on the watch or widget before logging.
+        if (getWidgetPlugin()) {
+          await Promise.race([drainWidgetActions(), new Promise(res => setTimeout(res, 1000))]);
+        }
+        finishDay(day, new Date(), true);
+      });
     }
   }
 
@@ -3903,6 +4030,28 @@
   }
 
   // ============ INLINE EDIT ============
+  // A typed name is stored a moment after the box loses focus (so a tap on a
+  // suggestion can land first). Anything that redraws or logs in that moment
+  // must finish the rename first, or it works on the old exercise.
+  let commitPendingName = null;
+  function flushPendingName() {
+    if (commitPendingName) commitPendingName();
+  }
+  document.addEventListener('click', (e) => {
+    if (!commitPendingName || e.target.closest('.autocomplete-list, .inline-edit')) return;
+    const row = e.target.closest('.set-row');
+    const card = e.target.closest('.exercise');
+    const isTick = e.target.classList.contains('set-done');
+    flushPendingName();
+    if (!isTick || e.target.isConnected) return;
+    // The card was redrawn under the new name — put the tick on that one.
+    e.stopPropagation();
+    const at = `.exercise[data-idx="${card.dataset.idx}"] ` +
+      (row ? `.set-row[data-set="${row.dataset.set}"] .set-done` : '[data-cardio-done]');
+    const btn = document.querySelector(at);
+    if (btn) btn.click();
+  }, true);
+
   function startEditName(el) {
     if (el.classList.contains('editing')) return;
     closeAutocomplete();
@@ -3925,8 +4074,18 @@
     const commit = () => {
       if (committed) return;
       committed = true;
+      if (commitPendingName === commit) commitPendingName = null;
       const newName = input.value.trim() || currentValue;
+      const oldHistory = ((state.exerciseData[exercise.id] || {}).history || []).length;
       exercise.name = newName;
+      // Typing a library name in full is the same as picking it from the list.
+      if (currentValue === 'New Exercise' && newName !== currentValue) {
+        const known = EXERCISE_LIBRARY.find(x => canonicalKey(x.name) === canonicalKey(newName));
+        if (known && !exercise.mode) {
+          exercise.target = known.target;
+          applyExerciseMode(exercise, known.mode || 'reps');
+        }
+      }
       // Re-point this slot's data record at the new name's canonical key.
       // If the user has prior history under that name, the slot picks it
       // up; otherwise the renderer's getExerciseData() creates fresh.
@@ -3937,8 +4096,14 @@
       saveState();
       // The card still points at the old name's record — rebuild it so the next
       // set is logged under the new one.
-      if (el.isConnected && exerciseEl.dataset.exercise !== exercise.id) renderDayKeepingPlace();
+      if (el.isConnected && exerciseEl.dataset.exercise !== exercise.id) {
+        renderDayKeepingPlace();
+        if (oldHistory && !((state.exerciseData[exercise.id] || {}).history || []).length) {
+          showToast(`New exercise — history stays under ${currentValue}`, 4000);
+        }
+      }
     };
+    commitPendingName = commit;
 
     input.addEventListener('blur', () => {
       // Delay to let autocomplete clicks register first
@@ -3950,6 +4115,7 @@
         input.blur();
       } else if (e.key === 'Escape') {
         committed = true;
+        if (commitPendingName === commit) commitPendingName = null;
         el.classList.remove('editing');
         el.innerHTML = escapeHtml(currentValue);
         closeAutocomplete();
@@ -4003,7 +4169,18 @@
   // matches, then cap the name bucket so a flood of "Tricep ___" entries can't
   // crowd out tag-only matches like "Skull Crusher".
   function searchExerciseLibrary(query) {
-    const q = (query || '').trim().toLowerCase();
+    const out = searchLibraryFor(query);
+    if (out.length >= 5) return out;
+    // "squats", "push ups", "calf raises" — retry without the plurals.
+    const singular = (query || '').trim().split(/\s+/).map(w => w.replace(/([^s])s$/i, '$1')).join(' ');
+    for (const item of searchLibraryFor(singular)) {
+      if (out.length < 12 && !out.includes(item)) out.push(item);
+    }
+    return out;
+  }
+
+  function searchLibraryFor(query) {
+    const q = (query || '').trim().toLowerCase().replace(/-/g, ' ');
     if (q.length < 1) return [];
     const tokens = q.split(/\s+/).filter(Boolean);
 
@@ -4011,19 +4188,22 @@
     const tagMatches = [];
 
     for (const item of EXERCISE_LIBRARY) {
-      const name = item.name.toLowerCase();
+      const name = item.name.toLowerCase().replace(/-/g, ' ');
       const tags = (item.tags || []).map(t => t.toLowerCase());
       const tagText = tags.join(' ');
 
       // Each query token must be findable in name OR tags. Skip otherwise.
+      // "pullup" finds Pull-Up.
+      const joined = q.length > 4 && name.replace(/ /g, '').includes(q.replace(/ /g, ''));
       const allTokensMatch = tokens.every(t => name.includes(t) || tagText.includes(t));
-      if (!allTokensMatch) continue;
+      if (!allTokensMatch && !joined) continue;
 
       // Name-based scoring (tier 1: prefix > word-start > substring)
       let nameScore = 0;
       if (name.startsWith(q)) nameScore = 200;
       else if (name.split(/[\s\-]+/).some(w => w.startsWith(q))) nameScore = 120;
-      else if (name.includes(q)) nameScore = 60;
+      else if (name.includes(q) || joined) nameScore = 60;
+      else if (tokens.length > 1 && tokens.every(t => name.includes(t))) nameScore = 50;
 
       if (nameScore > 0) {
         nameMatches.push({ item, score: nameScore });
@@ -4037,6 +4217,7 @@
       const idx = tags.findIndex(t => t === q || t.includes(q));
       if (idx >= 0) tagScore = Math.max(40, 110 - idx * 10);
       else if (tagText.includes(q)) tagScore = 30;
+      else if (tokens.length > 1) tagScore = 10 + 5 * tokens.filter(t => name.includes(t)).length;
 
       if (tagScore > 0) tagMatches.push({ item, score: tagScore });
     }
@@ -4072,6 +4253,32 @@
 
     input.addEventListener('input', updateSuggestions);
     updateSuggestions();
+  }
+
+  // Tap-vs-scroll discrimination. pointerdown alone fires the moment a finger
+  // touches the row, which means trying to scroll the suggestion list past a
+  // row was selecting that row. Track the down position, bail if the pointer
+  // moves more than touch-slop (10 px) before pointerup, and only commit on a
+  // clean stationary tap.
+  function onCleanTap(el, callback) {
+    let startX = 0, startY = 0, isTap = false;
+    el.addEventListener('pointerdown', (e) => {
+      e.preventDefault(); // keep focus on the input so blur() runs in our handler, not before
+      startX = e.clientX;
+      startY = e.clientY;
+      isTap = true;
+    });
+    el.addEventListener('pointermove', (e) => {
+      if (Math.abs(e.clientX - startX) > 10 || Math.abs(e.clientY - startY) > 10) isTap = false;
+    });
+    const cancel = () => { isTap = false; };
+    el.addEventListener('pointercancel', cancel);
+    el.addEventListener('pointerleave', cancel);
+    el.addEventListener('pointerup', () => {
+      if (!isTap) return;
+      isTap = false;
+      callback();
+    });
   }
 
   function showAutocomplete(matches, input, exercise) {
@@ -4112,8 +4319,7 @@
     // Layout-picker tap handlers. Switching mode here keeps the typed
     // name as-is and just re-shapes the row.
     list.querySelectorAll('.layout-btn').forEach(btn => {
-      btn.addEventListener('pointerdown', (e) => {
-        e.preventDefault(); // keep input focused so blur runs cleanly after we mutate
+      onCleanTap(btn, () => {
         const mode = btn.dataset.layout;
         if (!mode) return;
         // Persist the typed name first so it's not lost when we blur.
@@ -4137,30 +4343,7 @@
     });
 
     list.querySelectorAll('.autocomplete-item').forEach(item => {
-      // Tap-vs-scroll discrimination. pointerdown alone fires the moment a
-      // finger touches the row, which means trying to scroll the suggestion
-      // list past a row was selecting that row. Track the down position,
-      // bail if the pointer moves more than touch-slop (10 px) before
-      // pointerup, and only commit on a clean stationary tap.
-      let startX = 0, startY = 0, isTap = false;
-      item.addEventListener('pointerdown', (e) => {
-        e.preventDefault(); // keep focus on the input so blur() runs in our handler, not before
-        startX = e.clientX;
-        startY = e.clientY;
-        isTap = true;
-      });
-      item.addEventListener('pointermove', (e) => {
-        if (!isTap) return;
-        if (Math.abs(e.clientX - startX) > 10 || Math.abs(e.clientY - startY) > 10) {
-          isTap = false;
-        }
-      });
-      const cancel = () => { isTap = false; };
-      item.addEventListener('pointercancel', cancel);
-      item.addEventListener('pointerleave', cancel);
-      item.addEventListener('pointerup', () => {
-        if (!isTap) return;
-        isTap = false;
+      onCleanTap(item, () => {
         const newName = item.dataset.name;
         const newTarget = item.dataset.target;
         const newMode = item.dataset.mode || 'reps';
@@ -4239,9 +4422,43 @@
     const setIdx = parseInt(row.dataset.set);
     const field = e.target.dataset.field;
     const data = getExerciseData(exerciseId);
-    data.sets[setIdx][field] = e.target.value;
+    const set = data.sets[setIdx];
+    if (!set) return;
+    set[field] = e.target.value;
+    set.e = true;  // typed this session — see doneSets
+    delete set.cp;
     data.editedFor = state.currentDay; // see isCarryOver
+    touchSession(state.currentDay);
     saveState();
+    syncTwinCards(e.target);
+  }
+
+  // Two rows on one day with the same name share one record. Keep the other
+  // row's boxes and ticks showing what was just changed in this one.
+  function syncTwinCards(el) {
+    const card = el.closest('.exercise');
+    const id = card && card.dataset.exercise;
+    const data = state.exerciseData[id];
+    if (!data) return;
+    document.querySelectorAll(`.exercise[data-exercise="${CSS.escape(id)}"]`).forEach(c => {
+      if (c === card) return;
+      const mark = (btn, on) => {
+        btn.classList.toggle('done', on);
+        btn.textContent = on ? '✓' : '○';
+        btn.setAttribute('aria-pressed', String(on));
+      };
+      c.querySelectorAll('.set-row').forEach(row => {
+        const set = data.sets && data.sets[parseInt(row.dataset.set)];
+        if (!set) return;
+        row.querySelectorAll('input').forEach(i => { i.value = set[i.dataset.field] || ''; });
+        mark(row.querySelector('.set-done'), !!set.d);
+      });
+      c.querySelectorAll('[data-cardio-field]').forEach(i => { i.value = (data.cardio && data.cardio[i.dataset.cardioField]) || ''; });
+      c.querySelectorAll('[data-cardio-done]').forEach(b => mark(b, !!(data.cardio && data.cardio.done)));
+      c.classList.toggle('complete', c.dataset.mode === 'cardio'
+        ? !!(data.cardio && data.cardio.done)
+        : !!(data.sets && data.sets.length) && data.sets.every(x => x.d));
+    });
   }
 
   // Resolve the effective rest duration in seconds for an exercise the
@@ -4280,11 +4497,12 @@
     if (hasTag('abs') || hasTag('core') ||
         /crunch|leg raise|russian twist|woodchop|ab wheel/i.test(n)) return 60;
     if (hasTag('cable') &&
-        (hasTag('isolation') || /lateral|pushdown|kickback|face pull|cable crunch|cable curl|crossover/i.test(n))) return 60;
+        (hasTag('isolation') || /lateral|kickback|cable crunch|cable curl/i.test(n))) return 60;
+    if (/pushdown|face pull|crossover/i.test(n)) return 60; // cable by nature, whether or not the name says so
     // Heavy compound barbell — strict heavy lifts only
-    if (/^(barbell bench press|conventional deadlift|sumo deadlift|trap bar deadlift|overhead press|standing overhead press|push press|(barbell |low.?bar |high.?bar )?back squat|low.?bar squat|high.?bar squat|pendlay row)$/i.test(ex.name || '')) return 180;
+    if (/^((barbell |flat )?bench( press)?|((barbell |conventional |sumo |trap.?bar |deficit |snatch.?grip )?deadlift)|rack pull|(barbell |standing |seated )*(overhead|military) press|ohp|push press|(barbell |low.?bar |high.?bar )?(back )?squat|pendlay row)s?$/i.test((ex.name || '').trim())) return 180;
     // Sub-maximal compound barbell (front squat, RDL, incline BB, paused, sub-max rows)
-    if (/front squat|romanian deadlift|stiff.?leg(ged)? deadlift|incline barbell|paused bench|barbell row|yates row|t.?bar row|seal row/i.test(n) &&
+    if (/(front|pause|box|zercher) squat|romanian deadlift|stiff.?leg(ged)? deadlift|(incline|decline) barbell|(paused|close.?grip) bench|barbell row|yates row|t.?bar row|seal row|weighted (pull|chin|dip)/i.test(n) &&
         !/dumbbell|smith|cable/i.test(n)) return 150;
     if (/^smith machine /i.test(n) && /squat|bench|press|row|deadlift|shrug/i.test(n)) return 120;
     if (/dumbbell|\bdb\b/i.test(n) && /bench|press|row|squat|lunge|deadlift|shrug/i.test(n)) return 120;
@@ -4314,8 +4532,14 @@
         set[i.dataset.field] = above[i.dataset.field] || '';
         i.value = set[i.dataset.field];
       });
+      set.cp = true;
+    } else if (wasChecked && set.cp) {
+      // Mis-tap undone: take the copied numbers back out too.
+      inputs.forEach(i => { set[i.dataset.field] = ''; i.value = ''; });
+      delete set.cp;
     }
     set.d = !wasChecked;
+    if (set.d) touchSession(state.currentDay);
     e.target.setAttribute('aria-pressed', String(set.d));
     e.target.classList.toggle('done');
     e.target.textContent = data.sets[setIdx].d ? '✓' : '○';
@@ -4327,6 +4551,7 @@
       const allDone = data.sets.length > 0 && data.sets.every(s => s.d);
       exerciseEl.classList.toggle('complete', allDone);
     }
+    syncTwinCards(e.target);
     saveState();
     // Start rest timer only when checking ON. Unticking the set that started
     // the running timer was a mis-tap, so that stops it.
@@ -4346,7 +4571,9 @@
     const data = getCardioData(exerciseId);
     data.cardio[field] = e.target.value;
     data.editedFor = state.currentDay; // see isCarryOver
+    touchSession(state.currentDay);
     saveState();
+    syncTwinCards(e.target);
   }
 
   // Cardio's tick — the parallel to handleSetDone for set-based exercises.
@@ -4362,10 +4589,17 @@
     data.cardio.done = !wasDone;
     e.target.classList.toggle('done');
     e.target.textContent = data.cardio.done ? '✓' : '○';
+    e.target.setAttribute('aria-pressed', String(data.cardio.done));
     exerciseEl.classList.toggle('complete', data.cardio.done);
+    if (data.cardio.done) touchSession(state.currentDay);
+    syncTwinCards(e.target);
     saveState();
+    const setRef = exerciseId + '#cardio';
     if (!wasDone && state.timerEnabled) {
       startRestTimer(getActiveTimerDuration(exerciseId));
+      restTimerSetRef = setRef;
+    } else if (wasDone && restTimerSetRef === setRef && state.restEndsAt != null) {
+      dismissTimer();
     }
   }
 
@@ -4418,9 +4652,58 @@
     return !shared || h.iso === todayIso;
   }
 
-  function getSaveTargetIso(workout, dayKey, when) {
-    const today = when || new Date();
-    const isoToday = localIsoDate(today);
+  // Each workout remembers when its current session began, so a save after
+  // midnight (or a forgotten save) is filed under the day it was done. A gap of
+  // SESSION_GAP_MS with no ticks or typing means a new session.
+  const SESSION_GAP_MS = 6 * 3600 * 1000;
+  function sessionStartIso(workout, ts) {
+    const d = new Date(ts);
+    if (d.getHours() < 4) {
+      const y = new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1);
+      // Just past midnight on the night this workout belongs to.
+      if (workout.day === ['SUN','MON','TUE','WED','THU','FRI','SAT'][y.getDay()]) return localIsoDate(y);
+    }
+    return localIsoDate(d);
+  }
+  function touchSession(dayKey, ts = Date.now()) {
+    const w = state.workouts[dayKey];
+    if (!w) return;
+    if (!w.session || ts - w.session.at > SESSION_GAP_MS) w.session = { iso: sessionStartIso(w, ts), at: ts };
+    else w.session.at = Math.max(ts, w.session.at);
+  }
+  function hasTicks(ex) {
+    const d = state.exerciseData[ex.id];
+    if (!d) return false;
+    return exerciseMode(ex) === 'cardio' ? !!(d.cardio && d.cardio.done) : (d.sets || []).some(x => x.d);
+  }
+  function clearEditMarks(workout) {
+    delete workout.session;
+    (workout.exercises || []).forEach(ex => {
+      const d = state.exerciseData[ex.id];
+      if (!d) return;
+      delete d.editedFor;
+      (d.sets || []).forEach(x => { delete x.e; delete x.cp; });
+    });
+  }
+
+  // A session that was ticked on an earlier day but never saved. Asked about on
+  // open, so it isn't filed under today's date or typed over.
+  async function offerUnsavedSessions() {
+    if (!state.acknowledged) return;
+    for (const [key, w] of Object.entries(state.workouts)) {
+      if (!w.session || w.session.iso >= localIsoDate() || Date.now() - w.session.at <= SESSION_GAP_MS) continue;
+      if (!(w.exercises || []).some(hasTicks)) { clearEditMarks(w); continue; }
+      const [, mo, d] = w.session.iso.split('-');
+      const ok = await customConfirm(
+        `You ticked sets in ${w.name.toUpperCase()} on ${mo}/${d} but never pressed SAVE DAY. Save that workout now, dated ${mo}/${d}?\n\nCancel leaves the ticks where they are.`,
+        'UNSAVED WORKOUT');
+      if (state.workouts[key] !== w || !w.session) continue;
+      if (ok) finishDay(key, new Date(w.session.at));
+      else { clearEditMarks(w); saveState(); }
+    }
+  }
+
+  function getSaveTargetIso(workout, dayKey, isoToday) {
     const currentWeek = getISOWeekKey(isoToday);
     let bestIso = null;
     if (workout && Array.isArray(workout.exercises)) {
@@ -4439,10 +4722,10 @@
   // Oldest-first, capped so storage can't grow forever. The all-time best is
   // kept even when it's older than the cap — TOP and PR checks read it.
   const HISTORY_MAX = 400;
-  function capHistory(history) {
+  function capHistory(history, mode) {
     history.sort((a, b) => (a.iso || '').localeCompare(b.iso || ''));
     if (history.length <= HISTORY_MAX) return history;
-    const best = getAllTimeBest(history);
+    const best = getAllTimeBest(history, mode);
     const isBest = h => best.topWeight !== undefined
       ? h.topWeight === best.topWeight && (h.topReps || 0) === best.topReps
       : best.topTime !== undefined ? h.topTime === best.topTime : h.topReps === best.topReps;
@@ -4456,14 +4739,21 @@
   // reps for continuity.
   // dayKey / when default to the day on screen, now. The widget passes its own
   // so a SAVE DAY that is processed later still lands on the right day.
-  function finishDay(dayKey = state.currentDay, when = new Date()) {
+  //
+  // What gets logged:
+  //  - nothing ticked in the whole workout: every number in the boxes.
+  //  - something ticked: only exercises that were ticked or typed in; the rest
+  //    still show last time's numbers and weren't done.
+  function finishDay(dayKey = state.currentDay, when = new Date(), fromButton = false) {
     const workout = state.workouts[dayKey];
     if (!workout || !workout.exercises) {
       showToast('Nothing to save');
       return;
     }
 
-    const isoDate = getSaveTargetIso(workout, dayKey, when);
+    // An open session keeps the day it began, even if saved the next morning.
+    const todayIso = workout.session ? workout.session.iso : sessionStartIso(workout, when);
+    const isoDate = getSaveTargetIso(workout, dayKey, todayIso);
     const currentWeek = getISOWeekKey(isoDate);
     const targetDate = new Date(isoDate + 'T00:00:00');
     const dateStr = `${(targetDate.getMonth()+1).toString().padStart(2,'0')}/${targetDate.getDate().toString().padStart(2,'0')}/${targetDate.getFullYear().toString().slice(-2)}`;
@@ -4472,26 +4762,38 @@
     // before pushing the new save so any legacy duplicates from older builds
     // collapse into the single canonical entry for this week.
     const dropSameWeek = (history, exerciseId) =>
-      history.filter(h => !isOwnWeekEntry(h, exerciseId, dayKey, currentWeek, localIsoDate(when)));
+      history.filter(h => !isOwnWeekEntry(h, exerciseId, dayKey, currentWeek, todayIso));
+    const ownEntry = (data, exerciseId) =>
+      data.history.find(h => isOwnWeekEntry(h, exerciseId, dayKey, currentWeek, todayIso));
 
-    // Values stay in the boxes after a save, so an exercise shared with another
-    // workout still shows that workout's numbers. If nothing was ticked or typed and
-    // they match what the other day already logged this week, it wasn't done.
-    const isCarryOver = (data, exerciseId, summary, ticked) =>
-      !ticked && data.editedFor !== dayKey &&
-      !data.history.some(h => isOwnWeekEntry(h, exerciseId, dayKey, currentWeek, localIsoDate(when))) &&
-      data.history.some(h => h.workout && h.workout !== dayKey && h.iso &&
-        getISOWeekKey(h.iso) === currentWeek && h.summary === summary);
+    // Values stay in the boxes after a save, so an untouched exercise still
+    // shows an earlier session's numbers. Skipping it leaves any entry this
+    // workout already has for the week as it was.
+    const anyTicked = workout.exercises.some(hasTicks);
+    const isCarryOver = (data, ex, summary) =>
+      !hasTicks(ex) && data.editedFor !== dayKey &&
+      (anyTicked || data.history.some(h => h.workout && h.workout !== dayKey && h.iso &&
+        getISOWeekKey(h.iso) === currentWeek && h.summary === summary));
+
+    // Two of three sets ticked means two sets were done. Once the workout has
+    // an entry this week, boxes without a tick may already be part of it.
+    const doneSets = (data, exerciseId) =>
+      data.sets.some(s => s.d) && !ownEntry(data, exerciseId) ? data.sets.filter(s => s.d || s.e) : data.sets;
 
     let savedCount = 0;
-    let missingValue = 0;
+    let blankTicks = 0;      // ticked with no numbers at all
+    const halfFilled = [];   // ticked with only a weight or only reps
     const newPRs = [];
+    const handled = new Set(); // two rows on one day can share a name and a record
 
     workout.exercises.forEach(ex => {
       const mode = exerciseMode(ex);
+      if (handled.has(ex.id)) return;
+      handled.add(ex.id);
 
       if (mode === 'cardio') {
         const data = getCardioData(ex.id);
+        if (data.cardio.done && !data.cardio.time && !data.cardio.distance) blankTicks++;
         if (data.cardio.time || data.cardio.distance) {
           // Summary keeps both fields when present (history list still
           // shows distance). topTime is only stamped when time was logged
@@ -4501,14 +4803,14 @@
             data.cardio.time ? `${data.cardio.time}min` : null,
             data.cardio.distance ? `${data.cardio.distance}mi` : null
           ].filter(Boolean).join(' / ');
-          if (isCarryOver(data, ex.id, summary, data.cardio.done)) return;
+          if (isCarryOver(data, ex, summary)) return;
           const entry = { date: dateStr, iso: isoDate, summary, workout: dayKey };
           if (data.cardio.time) {
             entry.topTime = parseFloat(data.cardio.time) || 0;
           }
           data.history = dropSameWeek(data.history, ex.id);
           data.history.push(entry);
-          data.history = capHistory(data.history);
+          data.history = capHistory(data.history, mode);
           savedCount++;
         }
         // Always reset the tick on SAVE DAY — even if nothing was logged
@@ -4522,11 +4824,13 @@
       const data = getExerciseData(ex.id);
 
       if (mode === 'time') {
-        const validSets = data.sets.filter(s => s.t);
+        const validSets = doneSets(data, ex.id).filter(s => s.t);
+        if (data.sets.some(s => s.d && !s.t)) blankTicks++;
         if (validSets.length > 0) {
           const topTime = Math.max(...validSets.map(s => parseFloat(s.t) || 0));
           const summary = validSets.map(s => `${s.t}s`).join(', ');
-          if (isCarryOver(data, ex.id, summary, data.sets.some(s => s.d))) return;
+          if (isCarryOver(data, ex, summary)) return;
+          const replaced = ownEntry(data, ex.id);
 
           // Collapse same-week first; PR check then runs against truly older history.
           data.history = dropSameWeek(data.history, ex.id);
@@ -4535,13 +4839,13 @@
             if (h.topTime === undefined) return;
             if (!prevBest || h.topTime > prevBest.topTime) prevBest = h;
           });
-          const isPR = !prevBest || topTime > prevBest.topTime;
-          if (isPR && topTime > 0) {
-            newPRs.push({ name: ex.name, time: topTime, prev: prevBest ? { time: prevBest.topTime } : null });
+          const isPR = prevBest && topTime > prevBest.topTime && !(replaced && replaced.topTime === topTime);
+          if (isPR) {
+            newPRs.push({ name: ex.name, time: topTime, prev: { time: prevBest.topTime } });
           }
 
           data.history.push({ date: dateStr, iso: isoDate, summary, topTime, workout: dayKey });
-          data.history = capHistory(data.history);
+          data.history = capHistory(data.history, mode);
           savedCount++;
         }
         data.sets.forEach(s => { s.d = false; });
@@ -4549,11 +4853,13 @@
       }
 
       if (mode === 'bodyweight') {
-        const validSets = data.sets.filter(s => s.r);
+        const validSets = doneSets(data, ex.id).filter(s => s.r);
+        if (data.sets.some(s => s.d && !s.r)) blankTicks++;
         if (validSets.length > 0) {
           const topReps = Math.max(...validSets.map(s => parseInt(s.r) || 0));
           const summary = validSets.map(s => `${s.r}`).join(', ');
-          if (isCarryOver(data, ex.id, summary, data.sets.some(s => s.d))) return;
+          if (isCarryOver(data, ex, summary)) return;
+          const replaced = ownEntry(data, ex.id);
 
           data.history = dropSameWeek(data.history, ex.id);
           let prevBest = null;
@@ -4561,13 +4867,13 @@
             if (h.topReps === undefined || h.topWeight !== undefined) return;
             if (!prevBest || h.topReps > prevBest.topReps) prevBest = h;
           });
-          const isPR = !prevBest || topReps > (prevBest.topReps || 0);
-          if (isPR && topReps > 0) {
-            newPRs.push({ name: ex.name, reps: topReps, prev: prevBest ? { reps: prevBest.topReps || 0 } : null });
+          const isPR = prevBest && topReps > (prevBest.topReps || 0) && !(replaced && replaced.topReps === topReps);
+          if (isPR) {
+            newPRs.push({ name: ex.name, reps: topReps, prev: { reps: prevBest.topReps || 0 } });
           }
 
           data.history.push({ date: dateStr, iso: isoDate, summary, topReps, workout: dayKey });
-          data.history = capHistory(data.history);
+          data.history = capHistory(data.history, mode);
           savedCount++;
         }
         data.sets.forEach(s => { s.d = false; });
@@ -4575,8 +4881,9 @@
       }
 
       // mode === 'reps' (default standard weight + reps)
-      const validSets = data.sets.filter(s => s.w && s.r);
-      if (data.sets.some(s => s.d && !!s.w !== !!s.r)) missingValue++;
+      const validSets = doneSets(data, ex.id).filter(s => s.w && s.r);
+      if (data.sets.some(s => s.d && !!s.w !== !!s.r)) halfFilled.push(ex.name);
+      else if (data.sets.some(s => s.d && !s.w)) blankTicks++;
       if (validSets.length === 0) {
         // Still reset the ticks — user pressed SAVE DAY, that intent stands
         // even when no values were entered (e.g. ticking on the widget
@@ -4585,20 +4892,23 @@
         return;
       }
 
-      const topWeight = Math.max(...validSets.map(s => parseFloat(s.w) || 0));
+      // A failed lift (0 reps) is logged but is never the top set.
+      const madeSets = validSets.filter(s => parseInt(s.r) > 0);
+      const topWeight = madeSets.length ? Math.max(...madeSets.map(s => parseFloat(s.w) || 0)) : undefined;
       // Find highest rep count among sets at the top weight
-      const topReps = Math.max(...validSets
-        .filter(s => parseFloat(s.w) === topWeight)
-        .map(s => parseInt(s.r) || 0));
+      const topReps = madeSets.length ? Math.max(...madeSets
+        .filter(s => (parseFloat(s.w) || 0) === topWeight)
+        .map(s => parseInt(s.r))) : undefined;
       const summary = validSets.map(s => `${s.w}×${s.r}`).join(', ');
-      if (isCarryOver(data, ex.id, summary, data.sets.some(s => s.d))) return;
+      if (isCarryOver(data, ex, summary)) return;
+      const replaced = ownEntry(data, ex.id);
 
       // Collapse same-week first; PR check then runs against truly older history.
       // PR = higher weight, OR same weight at higher reps.
       data.history = dropSameWeek(data.history, ex.id);
       let prevBest = null;
       data.history.forEach(h => {
-        if (h.topWeight === undefined) return;
+        if (h.topWeight === undefined || h.topReps <= 0) return;
         if (!prevBest) { prevBest = h; return; }
         if (h.topWeight > prevBest.topWeight ||
            (h.topWeight === prevBest.topWeight && (h.topReps || 0) > (prevBest.topReps || 0))) {
@@ -4606,30 +4916,31 @@
         }
       });
 
-      const isPR = !prevBest ||
-                   topWeight > prevBest.topWeight ||
-                   (topWeight === prevBest.topWeight && topReps > (prevBest.topReps || 0));
+      const isPR = prevBest && madeSets.length &&
+                   (topWeight > prevBest.topWeight ||
+                    (topWeight === prevBest.topWeight && topReps > (prevBest.topReps || 0))) &&
+                   !(replaced && replaced.topWeight === topWeight && replaced.topReps === topReps);
 
-      if (isPR && topReps > 0) {
+      if (isPR) {
         newPRs.push({
           name: ex.name,
           weight: topWeight,
           reps: topReps,
-          prev: prevBest ? { weight: prevBest.topWeight, reps: prevBest.topReps || 0 } : null
+          prev: { weight: prevBest.topWeight, reps: prevBest.topReps || 0 }
         });
       }
 
-      data.history.push({ date: dateStr, iso: isoDate, summary, topWeight, topReps, workout: dayKey });
-      data.history = capHistory(data.history);
+      const entry = { date: dateStr, iso: isoDate, summary, workout: dayKey };
+      if (madeSets.length) { entry.topWeight = topWeight; entry.topReps = topReps; }
+      data.history.push(entry);
+      data.history = capHistory(data.history, mode);
 
       // Reset tickers only — keep weight + reps for continuity
       data.sets.forEach(s => { s.d = false; });
       savedCount++;
     });
 
-    workout.exercises.forEach(ex => {
-      if (state.exerciseData[ex.id]) delete state.exerciseData[ex.id].editedFor;
-    });
+    clearEditMarks(workout);
 
     // Ask the browser not to evict this site's storage under disk pressure.
     // There is no server copy, so eviction would be total loss.
@@ -4640,18 +4951,30 @@
     // Persist + re-render unconditionally — even when nothing was logged,
     // SAVE DAY still resets done flags (see per-mode reset above) and we
     // need that to land in localStorage and on the widget snapshot.
-    saveState();
+    if (fromButton && state.restEndsAt != null) dismissTimer();
+    const stored = saveState();
     renderContent();
 
-    if (savedCount === 0) {
-      showToast(missingValue ? 'Not saved — needs weight + reps' : 'Day reset');
-    } else {
-      showToast(missingValue ? `Saved ${savedCount} · ${missingValue} missing weight or reps` : `Saved ${savedCount}`);
+    if (!stored && savedCount > 0) {
+      customAlert('This device would not store the workout, so it will be gone when the app closes. Go to DATA + SETNG and press EXPORT now, then free up some space.', '⚠ NOT SAVED');
+      return;
     }
+    if (savedCount === 0) {
+      showToast(blankTicks || halfFilled.length ? 'Nothing logged — ticked sets need numbers' : 'Day reset', blankTicks ? 4000 : 0);
+    } else if (blankTicks) {
+      showToast(`Saved ${savedCount} · ticked sets with no numbers skipped`, 4000);
+    } else {
+      showToast(`Saved ${savedCount}`);
+    }
+
+    // The toast alone is easy to miss when a number the user typed was dropped.
+    const warned = fromButton && halfFilled.length
+      ? customAlert(`A ticked set needs both weight and reps, so one or more sets were not logged for:\n\n${halfFilled.join('\n')}\n\nFill in the missing number and press SAVE DAY again.`, 'SET NOT LOGGED')
+      : Promise.resolve();
 
     // Show PR popup after a brief delay so the toast doesn't compete
     if (newPRs.length > 0) {
-      setTimeout(() => showPRPopup(newPRs), 400);
+      warned.then(() => setTimeout(() => showPRPopup(newPRs), blankTicks ? 4000 : 400));
     }
   }
 
@@ -4736,10 +5059,10 @@
     lines.push('');
 
     lines.push('SECTION,CARDIO_LOG');
-    lines.push('TYPE,EXERCISE_ID,TIME,DISTANCE');
+    lines.push('TYPE,EXERCISE_ID,TIME,DISTANCE,DONE');
     Object.entries(s.exerciseData || {}).forEach(([exId, data]) => {
       if (data.cardio) {
-        lines.push(csvRow(['CARDIO', exId, data.cardio.time || '', data.cardio.distance || '']));
+        lines.push(csvRow(['CARDIO', exId, data.cardio.time || '', data.cardio.distance || '', !!data.cardio.done]));
       }
     });
 
@@ -4784,10 +5107,14 @@
     const text = csvText.replace(/^\uFEFF/, '');
     const rows = csvParse(text, /^"?SECTION"?;/.test(text) ? ';' : ',');
     const isTrue = v => /^true$/i.test((v || '').trim());
+    const slashDate = v => /^(\d{1,2})[\/.](\d{1,2})[\/.](\d{4})$/.exec((v || '').trim());
+    // Day-first or month-first is the spreadsheet's setting, so it holds for the
+    // whole file: one date like 28/12/2026 settles it for every row.
+    const dayFirst = rows.some(row => row[0] === 'HISTORY' && +(slashDate(row[3]) || [])[1] > 12);
     const toIso = v => {
-      const m = /^(\d{1,2})[\/.](\d{1,2})[\/.](\d{4})$/.exec((v || '').trim());
+      const m = slashDate(v);
       if (!m) return v || '';
-      const [mo, d] = +m[1] > 12 ? [m[2], m[1]] : [m[1], m[2]];
+      const [mo, d] = dayFirst ? [m[2], m[1]] : [m[1], m[2]];
       return `${m[3]}-${mo.padStart(2, '0')}-${d.padStart(2, '0')}`;
     };
     const s = {
@@ -4855,11 +5182,12 @@
         if (workoutKey) entry.workout = workoutKey;
         s.exerciseData[exId].history.push(entry);
       } else if (t === 'CARDIO') {
-        const [, exId, time, distance] = row;
+        const [, exId, time, distance, done] = row;
         if (!s.exerciseData[exId]) s.exerciseData[exId] = { sets: [], history: [] };
         s.exerciseData[exId].cardio = {
           time: parseFloat(time) || 0,
-          distance: parseFloat(distance) || 0
+          distance: parseFloat(distance) || 0,
+          done: isTrue(done)
         };
       }
     }
@@ -4903,6 +5231,16 @@
     // app/downloads/DownloadsPlugin.java.
     if (window.Capacitor) {
       const plugins = window.Capacitor.Plugins || {};
+      // Builds before v1.2.5, and phones before Android 10, can't write files.
+      // Hand over the CSV as text so nobody is left with no way to back up.
+      const copyInstead = (why) => {
+        const noExport = () => customAlert(`${why} Nothing was exported.`, 'EXPORT FAILED');
+        if (!navigator.clipboard) { noExport(); return; }
+        navigator.clipboard.writeText(csv).then(() => {
+          markExported();
+          customAlert(`${why} Your backup was copied instead. Paste it into a note or email now and save it as a .csv file.`, 'BACKUP COPIED');
+        }).catch(noExport);
+      };
       if (plugins.SplitstakDownloads) {
         plugins.SplitstakDownloads.saveText({
           filename: filename,
@@ -4912,19 +5250,12 @@
           markExported();
           showToast('Saved to Downloads');
         }).catch((e) => {
-          const msg = (e && (e.message || e.errorMessage || e.name)) || 'unknown';
-          customAlert('Export failed: ' + msg);
+          const msg = (e && (e.message || e.errorMessage || e.name)) || 'unknown error';
+          copyInstead(`The file could not be saved (${msg.replace(/\.$/, '')}).`);
         });
         return;
       }
-      // Builds before v1.2.5 can't write files. Hand over the CSV as text so
-      // nobody is left with no way to back up.
-      const noExport = () => customAlert('This version of the Android app can\'t save files. Update SPLITSTAK to export.');
-      if (!navigator.clipboard) { noExport(); return; }
-      navigator.clipboard.writeText(csv).then(() => {
-        markExported();
-        customAlert('This version of the Android app can\'t save files, so your backup was copied instead. Paste it into a note or email now and save it as a .csv file.', 'BACKUP COPIED');
-      }).catch(noExport);
+      copyInstead('This version of the Android app can\'t save files. Update SPLITSTAK to fix that.');
       return;
     }
 
@@ -4952,7 +5283,11 @@
       document.body.removeChild(input);
       if (!file) return;
       let text;
-      try { text = await file.text(); } catch (e) {
+      try {
+        const bytes = await file.arrayBuffer();
+        try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+        catch (e) { text = new TextDecoder('windows-1252').decode(bytes); } // Excel's plain "CSV" format
+      } catch (e) {
         await customAlert('Could not read this file.', 'IMPORT FAILED');
         return;
       }
@@ -4983,10 +5318,9 @@
         imported.workouts.rest_wed.subtitle = 'Light Cardio';
       }
       imported.lastExportAt = state.lastExportAt;
-      if (!imported.currentDay || !imported.workouts[imported.currentDay]) imported.currentDay = null;
       if (state.restEndsAt != null) dismissTimer();
       state = imported;
-      if (!state.currentDay) state.currentDay = pickDefaultDay();
+      state.currentDay = pickDefaultDay(); // today, not the day the backup was made
       // Re-key imported exerciseData by canonical name so a CSV from an
       // older save (or from a different device with different slot IDs)
       // surfaces correctly under each exercise's canonical-name key.
@@ -5007,8 +5341,11 @@
 
   // ============ ACKNOWLEDGMENT ============
   function showAck() {
-    document.getElementById('ackModal').classList.add('show');
+    const modal = document.getElementById('ackModal');
+    modal.classList.add('show');
+    if (!releaseAckFocus) releaseAckFocus = holdModalFocus(modal, document.getElementById('ackCheck'));
   }
+  let releaseAckFocus = null;
 
   // Keep PROCEED button enabled state in sync with the checkbox
   document.addEventListener('change', (e) => {
@@ -5023,14 +5360,20 @@
     state.acknowledged = true;
     saveState();
     document.getElementById('ackModal').classList.remove('show');
+    if (releaseAckFocus) { releaseAckFocus(); releaseAckFocus = null; }
   }
 
   // ============ MISC ============
-  function showToast(msg) {
+  let toastTimer = null;
+  function showToast(msg, ms) {
     const toast = document.getElementById('toast');
+    const timer = document.getElementById('timerPopup');
+    // Sit above the rest timer bar when it's up, not behind it.
+    toast.style.bottom = timer && timer.classList.contains('show') ? (timer.offsetHeight + 36) + 'px' : '';
     toast.textContent = msg;
     toast.classList.add('show');
-    setTimeout(() => toast.classList.remove('show'), 1800);
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toast.classList.remove('show'), ms || 1800);
   }
 
   // Keyboard behaviour shared by the overlays: focus moves in, Tab stays in,
@@ -5151,8 +5494,8 @@
       const onCancel = () => { cleanup(); resolve(null); };
       const onKey = (e) => {
         if (e.key === 'Enter') { e.preventDefault(); onOk(); }
-        else if (e.key === 'Escape') { e.preventDefault(); onCancel(); }
       };
+      const releaseFocus = holdModalFocus(modal, null, () => onCancel());
       const cleanup = () => {
         modal.classList.remove('show');
         okBtn.removeEventListener('click', onOk);
@@ -5160,6 +5503,7 @@
         input.removeEventListener('keydown', onKey);
         okBtn.textContent = 'CONFIRM';
         bodyEl.innerHTML = '';
+        releaseFocus();
       };
       okBtn.addEventListener('click', onOk);
       cancelBtn.addEventListener('click', onCancel);
@@ -5432,28 +5776,46 @@
       startTimerSilentLoop();
       if (!isExtension) playTimerBeep('start', 300);
       queueRestBeeps(durationSec);
-      timerPlayTimeouts.push(setTimeout(() => {
-        stopTimerSilentLoop();
-        if (navigator.audioSession) {
-          try { navigator.audioSession.type = 'auto'; } catch (e) {}
-        }
-      }, durationSec * 1000 + 1200));
     } catch (e) {}
 
     schedulePushBeeps(durationSec);
     showRestPopup();
   }
 
+  // While hidden, the lock-screen alert sounds instead — but only where there is
+  // one. With notifications refused or unsupported, the beep is all there is.
+  function lockScreenAlertCovers() {
+    return document.visibilityState !== 'visible' && !!(getWidgetPlugin() || pushSubscriptionJSON);
+  }
+
+  // Page timers pause while a phone sleeps, so beeps queued before that would
+  // sound late. Re-queue them from the real end time.
+  function requeueRestBeeps() {
+    if (state.restEndsAt == null) return;
+    const leftSec = (state.restEndsAt - Date.now()) / 1000;
+    if (leftSec <= 0) { stopTimerAudio(); return; }
+    for (const t of timerPlayTimeouts) clearTimeout(t);
+    timerPlayTimeouts = [];
+    ensureTimerAudio();
+    queueRestBeeps(leftSec);
+  }
+
   function queueRestBeeps(durationSec) {
+    timerPlayTimeouts.push(setTimeout(() => {
+      stopTimerSilentLoop();
+      if (navigator.audioSession) {
+        try { navigator.audioSession.type = 'auto'; } catch (e) {}
+      }
+    }, durationSec * 1000 + 1200));
     if (durationSec >= 11) {
       timerPlayTimeouts.push(setTimeout(() => {
-        if (document.visibilityState !== 'visible') return;
+        if (lockScreenAlertCovers()) return;
         completePushMilestone('warning');
         playTimerBeep('warning', 600);
       }, (durationSec - 10) * 1000));
     }
     timerPlayTimeouts.push(setTimeout(() => {
-      if (document.visibilityState !== 'visible') return;
+      if (lockScreenAlertCovers()) return;
       completePushMilestone('finish');
       playTimerBeep('finish', 550);
     }, durationSec * 1000));
@@ -5536,6 +5898,7 @@
   const VAPID_PUBLIC_KEY = 'BPp0TWSW-BrkwQQMfldsXm58Sa0LgOgu0hvACpyoxysxIGE4ba9GiIGGuprR9EYez0-T655EpuZJsbAO2nfXwBY';
   let pushSubscriptionJSON = null;
   let pushSubscriptionTried = false;
+  let pushSubscriptionPending = null; // one permission prompt, shared by every timer started meanwhile
   let pushDisabled = !('serviceWorker' in navigator) || !('PushManager' in window) ||
                      PUSH_WORKER_URL.indexOf('PLACEHOLDER') >= 0;
   // Server-side fire times are offset by this many ms past the local
@@ -5554,8 +5917,14 @@
   async function getOrSubscribePush() {
     if (pushDisabled) return null;
     if (pushSubscriptionJSON) return pushSubscriptionJSON;
+    if (pushSubscriptionPending) return pushSubscriptionPending;
     if (pushSubscriptionTried) return null;
     pushSubscriptionTried = true;
+    pushSubscriptionPending = subscribePush();
+    try { return await pushSubscriptionPending; } finally { pushSubscriptionPending = null; }
+  }
+
+  async function subscribePush() {
     try {
       const reg = await navigator.serviceWorker.ready;
       let sub = await reg.pushManager.getSubscription();
@@ -5756,6 +6125,8 @@
       if (leftSec > 0) {
         ensureTimerAudio();
         queueRestBeeps(leftSec);
+        // Dismiss has to reach the alerts scheduled before the reload.
+        if (!pushDisabled && !getWidgetPlugin() && window.Notification && Notification.permission === 'granted') getOrSubscribePush();
       }
       showRestPopup();
     }
@@ -5768,16 +6139,27 @@
     drainWidgetActions().then(() => {
       widgetReady = true;
       publishWidgetSnapshot();
+      return offerUnsavedSessions();
     });
+    // With the app open on screen, sets ticked on the watch still have to show up.
+    if (getWidgetPlugin()) {
+      setInterval(() => {
+        if (!document.hidden && widgetReady && !widgetPublishing) drainWidgetActions();
+      }, 2000);
+    }
+    window.addEventListener('storage', (e) => { if (e.key === STORAGE_KEY) adoptDiskState(); });
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) { hiddenAt = Date.now(); return; }
-      drainWidgetActions().then(() => {
+      adoptDiskState();
+      requeueRestBeeps();
+      const away = Date.now() - hiddenAt;
+      drainWidgetActions().then(offerUnsavedSessions).then(() => {
         // Left open overnight: move to today's workout. The 3-hour floor keeps
         // a late session that crosses midnight where it is.
         const today = localIsoDate();
         if (today === shownDate) return;
         setCurrentDate();
-        if (Date.now() - hiddenAt < 3 * 3600 * 1000) return;
+        if (away < 3 * 3600 * 1000) return;
         // Ticked or edited but never saved: stay put so SAVE DAY still works.
         const shown = state.workouts[state.currentDay];
         const unsaved = ((shown && shown.exercises) || []).some(ex => {
@@ -5806,10 +6188,21 @@
     }
 
     setupScrollHidableTabs();
+    placeTopTabs();
+    window.addEventListener('resize', placeTopTabs);
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(placeTopTabs);
 
     if (loadFailed) {
       customAlert('Your saved data could not be read, so the app opened with defaults. An untouched copy of the unreadable data was kept on this device. If you have a CSV export, restore it from DATA + SETNG → Import.', '⚠ DATA NOT LOADED');
     }
+  }
+
+  // The header grows with the phone's text size; keep the tabs right below it.
+  function placeTopTabs() {
+    const header = document.querySelector('.header');
+    if (!header) return;
+    const h = header.getBoundingClientRect().height;
+    document.getElementById('topTabs').style.top = Math.floor(h) + 'px';
   }
 
   // Top tabs slide up behind the SPLITSTAK header when scrolling down, slide back when scrolling up.
