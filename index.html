@@ -2498,6 +2498,8 @@
       // saveState, and PR popup, so we don't need to flag the action as
       // mutating — that would just trigger a redundant saveState here.
       if (typeof finishDay === 'function') finishDay(getWidgetDayKey(), a.ts ? new Date(a.ts) : undefined);
+      // Saving ends the rest, unless a newer one started since.
+      if (state.restEndsAt != null && a.ts >= state.restStartedAt) dismissTimer();
       return false;
     }
     if (!a.exerciseId) return false;
@@ -5486,9 +5488,19 @@
   // The three dialogs below share one box, so they take turns. Two at once would
   // let one press answer both.
   let popupBusy = null;
+  let popupClosedAt = 0;
   function onePopup(open) {
-    const answer = popupBusy ? popupBusy.then(() => new Promise(open)) : new Promise(open);
-    const done = answer.then(() => { if (popupBusy === done) popupBusy = null; });
+    const show = () => new Promise((resolve) => {
+      open(resolve);
+      if (Date.now() - popupClosedAt >= 400) return;
+      // Straight after another one: a double-tap must not answer this too.
+      const modal = document.getElementById('confirmModal');
+      const ignore = (e) => { e.stopPropagation(); e.preventDefault(); };
+      modal.addEventListener('click', ignore, true);
+      setTimeout(() => modal.removeEventListener('click', ignore, true), 400);
+    });
+    const answer = popupBusy ? popupBusy.then(show) : show();
+    const done = answer.then(() => { popupClosedAt = Date.now(); if (popupBusy === done) popupBusy = null; });
     popupBusy = done;
     return answer;
   }

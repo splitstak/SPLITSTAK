@@ -161,6 +161,10 @@ def t_typing_replaces_old_number(a):
 def t_saved_next_morning_keeps_its_day(a): a.set(B, 0, 100, 8); a.at('2027-01-05 07:30', False); a.save(); eq(a.hist(b)[0][0], '2027-01-04')
 def t_forgotten_save_dont_save_clears_ticks(a):
     a.set(B, 0, 100, 8); a.at('2027-01-05 17:00'); a.p.click('#confirmCancelBtn'); a.wait(); d = a.saved()['exerciseData'][b]['sets'][0]; eq((d['d'], d['w']), (False, '100'))
+def t_double_tap_answers_one_question(a):
+    a.set(B, 0, 100, 8); a.go('FRIDAY'); n = a.p.locator('.exercise[data-mode=reps] .exercise-name').first.inner_text(); a.set(n, 0, 60, 8); a.at('2027-01-05 17:00'); first = a.title(); x = a.p.locator('#confirmCancelBtn').bounding_box()
+    for _ in range(2): a.p.mouse.click(x['x'] + 20, x['y'] + 10)
+    a.wait(500); assert 'UNSAVED' in a.title() and a.title() != first, a.title(); a.p.click('#confirmCancelBtn'); a.wait(); eq(a.title(), '')
 def t_forgotten_save_escape_asks_again(a):
     a.set(B, 0, 100, 8); a.at('2027-01-05 17:00'); a.p.keyboard.press('Escape'); a.at('2027-01-06 17:00'); assert 'UNSAVED' in a.title()
 def t_never_ticks_saves_next_morning(a):
@@ -282,6 +286,9 @@ def t_android_watch_tick_shows_while_typing(a):
     a.card(B).locator('[data-field=w]').first.click(); a.p.keyboard.type('77'); a.js("__q.push({type:'toggle_done',exerciseId:a,setIdx:1,ts:Date.now()},{type:'inc_reps',exerciseId:a,setIdx:1,delta:6,ts:Date.now()})", b); a.p.clock.run_for(2900); a.p.wait_for_timeout(50); a.wait()
     c = a.card(B); assert 'done' in c.locator('.set-done').nth(1).get_attribute('class'); eq(c.locator('[data-field=r]:not(button)').nth(1).input_value(), '6'); eq(a.js('return document.activeElement.value'), '77')
 t_android_watch_tick_shows_while_typing.opt = {'init': NATIVE}
+def t_android_watch_save_stops_timer(a):
+    a.set(B, 0, 100, 8); assert a.p.locator('#timerPopup').is_visible(); a.js("__q.push({type:'finish_day',ts:Date.now()+10})"); a.p.clock.run_for(2900); a.p.wait_for_timeout(50); a.wait(); eq(a.hist(b)[0][1], '100×8'); assert not a.p.locator('#timerPopup').is_visible()
+t_android_watch_save_stops_timer.opt = {'init': NATIVE}
 def t_android_first_open_after_update(a):
     a.set(B, 0, 100, 8); a.js("localStorage.removeItem('splitstak_widget_day')"); ts = int(dt.datetime(2027, 1, 4, 18).timestamp() * 1000)
     a.c.add_init_script("window.__q.push({type:'inc_weight',exerciseId:'%s',setIdx:0,delta:5,ts:%d},{type:'finish_day',ts:%d})" % (b, ts, ts)); a.at('2027-01-05 09:00'); eq(a.hist(b), [('2027-01-04', '105×8', 'push')]); eq(a.title(), '')
