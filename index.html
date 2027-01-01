@@ -316,6 +316,7 @@
     font-size: 15px;
     margin-bottom: 4px;
     line-height: 1.3;
+    overflow-wrap: anywhere;
     cursor: text;
     padding: 2px 4px;
     margin-left: -4px;
@@ -352,8 +353,8 @@
     user-select: none;
   }
 
-  .exercise-target:hover {
-    background: var(--surface-2);
+  @media (hover: hover) {
+    .exercise-target:hover { background: var(--surface-2); }
   }
 
   .exercise-target.editing {
@@ -1077,6 +1078,7 @@
   }
 
   .modal p {
+    overflow-wrap: anywhere;
     font-size: 13px;
     color: var(--text-dim);
     margin-bottom: 12px;
@@ -2765,6 +2767,11 @@
         ${dayListHtml}
       </div>
     `;
+    if (showList) {
+      // Measured, because the header above grows with the phone's text size.
+      const list = tabs.querySelector('.day-row-list');
+      list.style.maxHeight = Math.max(160, window.innerHeight - list.getBoundingClientRect().top) + 'px';
+    }
 
     tabs.querySelectorAll('.top-tab').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -2883,7 +2890,7 @@
         changes: [
           'SAVE DAY only logs what you did. If you tick sets, exercises you skipped no longer get logged with last week\'s numbers.',
           'Doing the same workout twice in one week now keeps both. Saving again on the same day still updates that day\'s entry.',
-          'Forgot to press SAVE DAY? The app asks next time you open it, and files the workout under the day you did it. Workouts that run past midnight also keep their date.',
+          'If you ticked sets and forgot to press SAVE DAY, the app asks about it the next time you open it and files it on the right day.',
           'SAVE DAY stops the rest timer, and tells you when a ticked set was missing a number.',
           'NEW PR now only appears when you beat an earlier best, and a set of 0 reps no longer counts as your TOP.',
           'Tapping a filled weight or reps box selects the number, so you can type straight over it.',
@@ -3363,11 +3370,13 @@
           if (newName && state.workouts[currentKey]) {
             const renamed = state.workouts[currentKey];
             if (newName !== renamed.name) {
-              // The old subtitle and rest-day message describe the old workout.
               renamed.name = newName;
-              renamed.subtitle = '';
-              renamed.rest = false;
-              renamed.restMessage = '';
+              if (renamed.rest) {
+                // No longer a rest day, so its rest-day texts don't apply.
+                renamed.subtitle = '';
+                renamed.rest = false;
+                renamed.restMessage = '';
+              }
             }
             saveState();
             renderTopTabs();
@@ -3753,6 +3762,7 @@
           if ((last.w || last.r || last.t) &&
               !await customConfirm(`Remove set ${data.sets.length} and the numbers in it?`, 'REMOVE SET')) return;
           data.sets = data.sets.filter(s => s !== last);
+          data.editedFor = state.currentDay; // so saving again drops it from the entry
         }
         saveState();
         // Keep focus on the button: restoring it by position would land in a
@@ -3932,7 +3942,7 @@
         // be a correction or a second session. Guessing wrong loses data.
         if (workout && !(workout.exercises || []).some(hasTicks)) {
           const iso = workout.session ? workout.session.iso : sessionStartIso(workout, Date.now());
-          const recent = recentSaveIso(workout, day, iso);
+          const recent = savedOn(workout, day, iso) ? null : recentSaveIso(workout, day, iso);
           if (recent) {
             const label = recent.slice(5).replace('-', '/');
             const isNew = await customConfirm(
@@ -4056,12 +4066,13 @@
     if (commitPendingName) commitPendingName();
   }
   document.addEventListener('click', (e) => {
-    if (!commitPendingName || e.target.closest('.autocomplete-list, .inline-edit')) return;
+    // Other taps land first and the name commits just after; redrawing here
+    // would swallow them.
+    if (!commitPendingName || !e.target.classList.contains('set-done')) return;
     const row = e.target.closest('.set-row');
     const card = e.target.closest('.exercise');
-    const isTick = e.target.classList.contains('set-done');
     flushPendingName();
-    if (!isTick || e.target.isConnected) return;
+    if (e.target.isConnected) return;
     // The card was redrawn under the new name — put the tick on that one.
     e.stopPropagation();
     const at = `.exercise[data-idx="${card.dataset.idx}"] ` +
@@ -4671,6 +4682,10 @@
   // Date of this workout's latest entry before `iso`, if it's recent enough that
   // a save could be meant as a correction of it.
   const FIX_WINDOW_DAYS = 3;
+  function savedOn(workout, dayKey, iso) {
+    return !!(workout.lastSave && workout.lastSave.iso === iso) || (workout.exercises || []).some(ex =>
+      ((state.exerciseData[ex.id] || {}).history || []).some(h => h.workout === dayKey && h.iso === iso));
+  }
   function recentSaveIso(workout, dayKey, iso) {
     let latest = null;
     for (const ex of workout.exercises || []) {
@@ -4685,7 +4700,7 @@
   // Each workout remembers when its current session began, so a save after
   // midnight (or a forgotten save) is filed under the day it was done. A gap of
   // SESSION_GAP_MS with no ticks or typing means a new session.
-  const SESSION_GAP_MS = 6 * 3600 * 1000;
+  const SESSION_GAP_MS = 3 * 3600 * 1000;
   function sessionStartIso(workout, ts) {
     const d = new Date(ts);
     // One more set after saving is still the same session, even past midnight.
@@ -4723,6 +4738,8 @@
   // open, so it isn't filed under today's date or typed over.
   async function offerUnsavedSessions() {
     if (!state.acknowledged) return;
+    // Never on top of another question; it is asked on the next open instead.
+    if (['confirmModal', 'ackModal', 'prPopup'].some(id => document.getElementById(id).classList.contains('show'))) return;
     for (const [key, w] of Object.entries(state.workouts)) {
       if (!w.session || w.session.iso >= localIsoDate() || Date.now() - w.session.at <= SESSION_GAP_MS) continue;
       if (!(w.exercises || []).some(hasTicks)) { clearEditMarks(w); continue; }
@@ -4758,10 +4775,9 @@
   // so a SAVE DAY that is processed later still lands on the right day.
   //
   // What gets logged:
-  //  - nothing ticked in the whole workout: every number in the boxes.
-  //  - something ticked: only exercises that were ticked or typed in; the rest
-  //    still show last time's numbers and weren't done.
-  //  - correcting an earlier save (fixIso): only exercises that were typed in.
+  //  - first save of the day with nothing ticked: every number in the boxes.
+  //  - otherwise (something ticked, saving again, or fixing an earlier save):
+  //    only sets that were ticked, typed in, or already logged for that date.
   function finishDay(dayKey = state.currentDay, when = new Date(), { fromButton = false, fixIso = null } = {}) {
     const workout = state.workouts[dayKey];
     if (!workout || !workout.exercises) {
@@ -4778,22 +4794,32 @@
     const dropOwn = (history) => history.filter(h => !isOwnEntry(h, dayKey, isoDate));
     const ownEntry = (data) => data.history.find(h => isOwnEntry(h, dayKey, isoDate));
 
+    const anyTicked = workout.exercises.some(hasTicks);
+    const firstSave = !fixIso && !savedOn(workout, dayKey, isoDate);
+    const onlyDone = anyTicked || !firstSave;
+    const logTag = `${dayKey} ${isoDate}`; // set.l: which save a set was logged in
+
+    const doneSets = (data) => {
+      if (!onlyDone) return data.sets;
+      const own = ownEntry(data);
+      // An entry from before sets were tagged: every box may be part of it.
+      if (own && !data.sets.some(s => s.l === logTag)) return data.sets;
+      return data.sets.filter(s => s.d || s.e || (own && s.l === logTag));
+    };
+    const tagLogged = (data, logged) => data.sets.forEach(s => {
+      if (logged.includes(s)) s.l = logTag; else delete s.l;
+    });
     // Values stay in the boxes after a save, so an untouched exercise still
     // shows an earlier session's numbers. Skipping it leaves any entry this
     // workout already has for the date as it was.
-    const anyTicked = workout.exercises.some(hasTicks);
     const isCarryOver = (data, ex, summary) =>
       !hasTicks(ex) && data.editedFor !== dayKey &&
-      (anyTicked || fixIso || data.history.some(h => h.workout && h.workout !== dayKey && h.iso &&
+      (onlyDone || data.history.some(h => h.workout && h.workout !== dayKey && h.iso &&
         getISOWeekKey(h.iso) === currentWeek && h.summary === summary));
-
-    // Two of three sets ticked means two sets were done. Once the workout has
-    // an entry for this date, boxes without a tick may already be part of it.
-    const doneSets = (data) =>
-      data.sets.some(s => s.d) && !ownEntry(data) ? data.sets.filter(s => s.d || s.e) : data.sets;
 
     let savedCount = 0;
     let blankTicks = 0;      // ticked with no numbers at all
+    let leftOut = 0;         // filled in but not ticked, so not logged
     const halfFilled = [];   // ticked with only a weight or only reps
     const newPRs = [];
     const handled = new Set(); // two rows on one day can share a name and a record
@@ -4837,6 +4863,7 @@
 
       if (mode === 'time') {
         const validSets = doneSets(data).filter(s => s.t);
+        leftOut += data.sets.filter(s => s.t).length - validSets.length;
         if (data.sets.some(s => s.d && !s.t)) blankTicks++;
         if (validSets.length > 0) {
           const topTime = Math.max(...validSets.map(s => parseFloat(s.t) || 0));
@@ -4858,6 +4885,7 @@
 
           data.history.push({ date: dateStr, iso: isoDate, summary, topTime, workout: dayKey });
           data.history = capHistory(data.history, mode);
+          tagLogged(data, validSets);
           savedCount++;
         }
         data.sets.forEach(s => { s.d = false; });
@@ -4866,6 +4894,7 @@
 
       if (mode === 'bodyweight') {
         const validSets = doneSets(data).filter(s => s.r);
+        leftOut += data.sets.filter(s => s.r).length - validSets.length;
         if (data.sets.some(s => s.d && !s.r)) blankTicks++;
         if (validSets.length > 0) {
           const topReps = Math.max(...validSets.map(s => parseInt(s.r) || 0));
@@ -4886,6 +4915,7 @@
 
           data.history.push({ date: dateStr, iso: isoDate, summary, topReps, workout: dayKey });
           data.history = capHistory(data.history, mode);
+          tagLogged(data, validSets);
           savedCount++;
         }
         data.sets.forEach(s => { s.d = false; });
@@ -4894,6 +4924,7 @@
 
       // mode === 'reps' (default standard weight + reps)
       const validSets = doneSets(data).filter(s => s.w && s.r);
+      leftOut += data.sets.filter(s => s.w && s.r).length - validSets.length;
       if (data.sets.some(s => s.d && !!s.w !== !!s.r)) halfFilled.push(ex.name);
       else if (data.sets.some(s => s.d && !s.w)) blankTicks++;
       if (validSets.length === 0) {
@@ -4946,6 +4977,7 @@
       if (madeSets.length) { entry.topWeight = topWeight; entry.topReps = topReps; }
       data.history.push(entry);
       data.history = capHistory(data.history, mode);
+      tagLogged(data, validSets);
 
       // Reset tickers only — keep weight + reps for continuity
       data.sets.forEach(s => { s.d = false; });
@@ -4953,7 +4985,7 @@
     });
 
     clearEditMarks(workout);
-    if (savedCount && !fixIso) workout.lastSave = { iso: isoDate, at: +when };
+    if ((savedCount || anyTicked) && !fixIso) workout.lastSave = { iso: isoDate, at: +when };
 
     // Ask the browser not to evict this site's storage under disk pressure.
     // There is no server copy, so eviction would be total loss.
@@ -4973,11 +5005,13 @@
       return;
     }
     if (savedCount === 0) {
-      showToast(blankTicks || halfFilled.length ? 'Nothing logged — ticked sets need numbers' : fixIso ? 'No changes to save' : 'Day reset', blankTicks ? 4000 : 0);
+      showToast(blankTicks || halfFilled.length ? 'Nothing logged — ticked sets need numbers' : onlyDone ? 'No changes to save' : 'Day reset', blankTicks ? 4000 : 0);
     } else if (blankTicks) {
       showToast(`Saved ${savedCount} · ticked sets with no numbers skipped`, 4000);
+    } else if (leftOut && firstSave) {
+      showToast(`Saved ${savedCount} · ${leftOut} unticked ${leftOut === 1 ? 'set' : 'sets'} left out`, 4000);
     } else {
-      showToast(`Saved ${savedCount}`);
+      showToast(savedCount ? `Saved ${savedCount}` : 'No changes to save');
     }
 
     // The toast alone is easy to miss when a number the user typed was dropped.
@@ -4987,7 +5021,7 @@
 
     // Show PR popup after a brief delay so the toast doesn't compete
     if (newPRs.length > 0) {
-      warned.then(() => setTimeout(() => showPRPopup(newPRs), blankTicks ? 4000 : 400));
+      warned.then(() => setTimeout(() => showPRPopup(newPRs), 400));
     }
   }
 
@@ -5412,12 +5446,22 @@
     };
   }
 
+  // The three dialogs below share one box, so they take turns. Two at once would
+  // let one press answer both.
+  let popupBusy = null;
+  function onePopup(open) {
+    const answer = popupBusy ? popupBusy.then(() => new Promise(open)) : new Promise(open);
+    const done = answer.then(() => { if (popupBusy === done) popupBusy = null; });
+    popupBusy = done;
+    return answer;
+  }
+
   // Custom confirm modal — replaces native confirm() which can fail in some
   // environments (artifacts, installed PWAs). Returns a Promise<boolean>.
   // labels names both buttons when they are two real choices; Escape then means
   // neither and resolves null.
   function customConfirm(message, title, labels) {
-    return new Promise((resolve) => {
+    return onePopup((resolve) => {
       const modal = document.getElementById('confirmModal');
       const titleEl = document.getElementById('confirmTitle');
       const bodyEl = document.getElementById('confirmBody');
@@ -5448,7 +5492,7 @@
 
   // Used in place of alert() — same modal but with only one button
   function customAlert(message, title) {
-    return new Promise((resolve) => {
+    return onePopup((resolve) => {
       const modal = document.getElementById('confirmModal');
       const titleEl = document.getElementById('confirmTitle');
       const bodyEl = document.getElementById('confirmBody');
@@ -5479,7 +5523,7 @@
 
   // customPrompt — modal-style text input. Returns the entered string, or null if canceled.
   function customPrompt(message, title, defaultValue) {
-    return new Promise((resolve) => {
+    return onePopup((resolve) => {
       const modal = document.getElementById('confirmModal');
       const titleEl = modal.querySelector('h3');
       const bodyEl = modal.querySelector('p');
@@ -6170,6 +6214,10 @@
       adoptDiskState();
       requeueRestBeeps();
       const away = Date.now() - hiddenAt;
+      // Noted first: offerUnsavedSessions clears the typed marks of old sessions.
+      const shownExercises = () => (state.workouts[state.currentDay] || {}).exercises || [];
+      const typedOnly = !shownExercises().some(hasTicks) &&
+        shownExercises().some(ex => (state.exerciseData[ex.id] || {}).editedFor === state.currentDay);
       drainWidgetActions().then(offerUnsavedSessions).then(() => {
         // Left open overnight: move to today's workout. The 3-hour floor keeps
         // a late session that crosses midnight where it is.
@@ -6178,12 +6226,7 @@
         setCurrentDate();
         if (away < 3 * 3600 * 1000) return;
         // Ticked or edited but never saved: stay put so SAVE DAY still works.
-        const shown = state.workouts[state.currentDay];
-        const unsaved = ((shown && shown.exercises) || []).some(ex => {
-          const d = state.exerciseData[ex.id];
-          return d && (d.editedFor === state.currentDay || (d.cardio && d.cardio.done) || (d.sets || []).some(x => x.d));
-        });
-        if (unsaved) return;
+        if (typedOnly || shownExercises().some(hasTicks)) return;
         shownDate = today;
         // Screen and state must change together: a stale day left on screen
         // would have its SAVE DAY and notes applied to the new one.

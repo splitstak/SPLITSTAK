@@ -199,7 +199,7 @@ class Run:
         now = self.js('return Date.now()'); ses = before['workouts'][day].get('session')
         last = before['workouts'][day].get('lastSave')
         if ses: today = ses['iso']
-        elif last and now - last['at'] <= 6 * 3600e3: today = last['iso']
+        elif last and now - last['at'] <= 3 * 3600e3: today = last['iso']
         elif dt.datetime.fromtimestamp(now / 1000).hour < 4:
             y = dt.date.fromisoformat(today) - dt.timedelta(days=1)
             if before['workouts'][day].get('day') == DAYS[y.weekday()]: today = y.isoformat()
@@ -215,12 +215,12 @@ class Run:
             for h in lost: assert h.get('workout') == day and h['iso'] == today, f'{ex}: SAVE lost {h}'
             d = before['exerciseData'].get(ex, {}); sets = d.get('sets', []); m = modes[ex]
             had = any(h.get('workout') == day and h['iso'] == today for h in old)
-            want = None
+            want = None; tag = f'{day} {today}'; tagged = any(x.get('l') == tag for x in sets)
             if m == 'cardio':
                 c = d.get('cardio') or {}
                 if c.get('done'): want = ' / '.join(x for x in [f"{c['time']}min" if c.get('time') else '', f"{c['distance']}mi" if c.get('distance') else ''] if x)
             elif any(x.get('d') for x in sets):
-                want = ', '.join(f"{x['t']}s" if m == 'time' else f"{x['r']}" if m == 'bodyweight' else f"{x['w']}×{x['r']}" for x in sets if (had or x.get('d') or x.get('e'))
+                want = ', '.join(f"{x['t']}s" if m == 'time' else f"{x['r']}" if m == 'bodyweight' else f"{x['w']}×{x['r']}" for x in sets if (x.get('d') or x.get('e') or had and (x.get('l') == tag or not tagged))
                                  and (x.get('t') if m == 'time' else x.get('r') if m == 'bodyweight' else x.get('w') and x.get('r')))
             elif ticked and d.get('editedFor') != day: assert not added, f'{ex}: not done but logged {added}'
             mine = [h for h in new if h.get('workout') == day and h['iso'] == today]
@@ -229,6 +229,8 @@ class Run:
             for h in added: assert h['workout'] == day and h['iso'] == today, f'{ex}: filed wrongly {h}'
             nd = after['exerciseData'].get(ex, {}); assert m == 'cardio' or not any(x.get('d') for x in nd.get('sets', [])), f'{ex}: still ticked after SAVE'
             assert [[x.get(f) or '' for f in 'wrt'] for x in nd.get('sets', [])] == [[x.get(f) or '' for f in 'wrt'] for x in sets] or not sets, f'{ex}: SAVE changed the numbers in the boxes'
+        self.js("document.getElementById('finishDayBtn').click()"); self.settle(100); self.modal(); self.settle(3000); self.modal()
+        assert not any(b.values()) or hist(self.saved()) == b or not any(h['iso'] == today and h.get('workout') == day for v in b.values() for h in v), 'pressing SAVE DAY twice changed history'
         return True
     def do_reload(self, before):
         self.note('reload'); self.pg.reload(); self.settle(300); self.modal(); self.day()

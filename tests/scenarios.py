@@ -103,6 +103,42 @@ def t_new_or_fix_escape_saves_nothing(a):
     a.set(B, 0, 150, 8, tick=False); a.save(); a.at('2027-01-06 17:00'); a.go('MONDAY'); a.set(B, 0, 155, tick=False); a.save(); a.p.keyboard.press('Escape'); a.wait(700); eq(len(a.hist(b)), 1)
 def t_extra_set_after_midnight_updates_same_entry(a):
     a.at('2027-01-06 23:30'); a.go('MONDAY'); a.set(B, 0, 100, 8); a.save(); a.at('2027-01-07 00:20', False); a.set(B, 1, 100, 7); a.save(); eq(a.hist(b), [('2027-01-06', '100×8, 100×7', 'push')])
+def week2(a):
+    for n in range(3): a.set(B, n, 100, 8); a.set(I, n, 50, 10)
+    a.cardio(10); a.save(); a.at('2027-01-11 17:00'); a.day()
+def t_half_filled_popup_then_save_again_logs_only_done(a):
+    week2(a); a.set(B, 0, 110, 8); a.set(B, 1, 110, ''); a.save(); assert 'SET NOT LOGGED' in a.title(); a.ok(); assert '110 × 8' in a.pr(); a.p.click('#prDismissBtn'); a.set(B, 1, None, 7, tick=False); a.save()
+    eq(a.hist(b)[-1][1], '110×8, 110×7'); eq(len(a.hist(i)), 1); eq(len(a.hist('cardio')), 1)
+def t_only_a_blank_tick_then_save_again_logs_nothing(a):
+    week2(a); a.set(B, 0, '', ''); a.save(); a.save(); eq(len(a.hist(b)), 1); eq(len(a.hist(i)), 1)
+def t_save_twice_same_as_once(a):
+    week2(a); a.set(B, 0); a.save(); h = a.saved()['exerciseData']; a.save(); eq(a.title(), ''); eq(a.toast(), 'No changes to save'); eq(a.saved()['exerciseData'], h)
+def t_save_twice_day_after_another_does_not_ask(a):
+    a.set(B, 0, 100, 8); a.save(); a.at('2027-01-05 17:00'); a.go('MONDAY'); a.set(B, 0); a.save(); a.save(); eq(a.title(), '')
+def t_stray_tick_is_not_silent(a): week2(a); a.set(B, 0); a.save(); eq(a.toast(), 'Saved 1 · 5 unticked sets left out')
+def t_removing_a_set_after_save_updates_entry(a):
+    for n in range(3): a.set(B, n, 100, 8)
+    a.save(); a.card(B).locator('[data-action=remove-set]').click(); a.ok(); a.save(); eq(a.hist(b), [('2027-01-04', '100×8, 100×8', 'push')])
+def t_typing_late_sunday_then_early_monday_workout(a):
+    a.set(B, 0, 100, 8); a.save(); a.at('2027-01-10 23:45'); a.go('MONDAY'); a.set(B, 0, 105, tick=False); a.at('2027-01-11 05:15', False); a.set(B, 0); a.save(); eq([h[0] for h in a.hist(b)], ['2027-01-04', '2027-01-11'])
+def hide(a, until):
+    a.js("window.__h='hidden';Object.defineProperty(document,'visibilityState',{get:()=>__h,configurable:true});Object.defineProperty(document,'hidden',{get:()=>__h==='hidden',configurable:true});document.dispatchEvent(new Event('visibilitychange'))")
+    a.at(until, False); a.js("window.__h='visible';document.dispatchEvent(new Event('visibilitychange'))"); a.p.wait_for_timeout(50); a.wait(300)
+def t_never_ticks_forgot_save_stays_put(a):
+    a.set(B, 0, 100, 8, tick=False); hide(a, '2027-01-05 08:00'); assert 'MONDAY' in a.p.locator('.day-row-header').inner_text(); a.save(); eq(len(a.hist(b)), 1)
+def t_ticked_forgot_save_then_moves_to_today(a):
+    a.set(B, 0, 100, 8); hide(a, '2027-01-05 08:00'); assert 'UNSAVED' in a.title(); a.ok(); a.wait(300); assert 'TUESDAY' in a.p.locator('.day-row-header').inner_text(); eq(a.hist(b)[0][0], '2027-01-04')
+def t_one_press_never_answers_two_popups(a):
+    a.set(B, 0, 100, 8); a.save(); a.set(B, 0); a.card(I).locator('[data-action=delete]').click(); t = a.title(); hide(a, '2027-01-05 08:00'); eq(a.title(), t); a.p.click('#confirmCancelBtn'); a.wait(); assert i in [e['id'] for e in a.saved()['workouts']['push']['exercises']]
+    hide(a, '2027-01-05 08:30'); assert 'UNSAVED' in a.title(), a.title()
+def t_first_tap_after_rename_counts(a):
+    a.rename(I, 'Pec Deck X', enter=False); a.p.locator('.exercise', has_text=SH).locator('.last-weight').click(); a.wait(500); assert 'expanded' in a.p.locator('.exercise', has_text=SH).get_attribute('class'); assert a.p.locator('.exercise-name:text-is("Pec Deck X")').count()
+def t_renamed_workout_keeps_subtitle(a):
+    was = a.saved()['workouts']['push']['subtitle']; a.data(); a.p.locator('.day-assign[data-weekday=MON]').select_option('__custom__'); a.wait(); a.p.locator('#confirmBody input').fill('Push Day'); a.ok(); eq(a.saved()['workouts']['push']['subtitle'], was)
+def t_target_readable_after_touch(a):
+    css = a.js("return [...document.styleSheets].flatMap(s=>{try{return [...s.cssRules]}catch(e){return []}}).filter(r=>r.selectorText&&/exercise-(target|name):hover/.test(r.selectorText)).length"); eq(css, 0)
+def t_long_unbroken_name_fits(a): a.rename(I, 'X' * 70); assert a.js('return document.documentElement.scrollWidth<=innerWidth')
+t_long_unbroken_name_fits.opt = {'w': 320, 'h': 568}
 def t_midnight_session_keeps_its_date(a):
     a.at('2027-01-04 23:40'); a.day(); a.set(B, 0, 100, 8); a.at('2027-01-05 00:20', False); a.save(); eq(a.hist(b)[0][0], '2027-01-04')
 def t_midnight_first_tick_belongs_to_last_night(a):
