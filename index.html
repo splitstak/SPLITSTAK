@@ -2187,6 +2187,7 @@
       w.subtitle = String(w.subtitle || '');
       w.exercises = Array.isArray(w.exercises) ? w.exercises.filter(isObj) : [];
       if (w.session && !(isObj(w.session) && /^\d{4}-\d\d-\d\d$/.test(w.session.iso) && w.session.at > 0)) delete w.session;
+      if (w.lastSave && !(isObj(w.lastSave) && /^\d{4}-\d\d-\d\d$/.test(w.lastSave.iso) && w.lastSave.at > 0)) delete w.lastSave;
     }
     if (s.workouts && !Object.keys(s.workouts).length) delete s.workouts;
     for (const id in s.exerciseData || {}) {
@@ -2861,7 +2862,7 @@
       },
       save_day: {
         title: 'SAVE DAY BEHAVIOR',
-        body: `<p>One history entry per workout per week. Re-saving the same workout in the same week — even across midnight — updates that entry instead of adding a duplicate. An exercise you do on two different days gets an entry for each.</p><p>If you ticked anything, only exercises you ticked or changed are logged. If you never use the circles, everything in the boxes is logged.</p><p><strong>TOP</strong> shows your all-time highest weight × reps (or top hold time / top reps for time and bodyweight modes). A <strong>NEW PR</strong> popup fires when you beat your previous best.</p><p>Each row in the history list has a small <strong>DEL</strong> button. Tap it to permanently remove that single entry — useful for cleaning up bad saves.</p>`
+        body: `<p>Every workout you do gets its own history entry, even the same workout twice in one week. Saving again on the same day updates that day's entry. Going back to fix a number from a day or two ago? The app asks whether it's a new workout or a fix.</p><p>If you ticked anything, only exercises you ticked or changed are logged. If you never use the circles, everything in the boxes is logged.</p><p><strong>TOP</strong> shows your all-time highest weight × reps (or top hold time / top reps for time and bodyweight modes). A <strong>NEW PR</strong> popup fires when you beat your previous best.</p><p>Each row in the history list has a small <strong>DEL</strong> button. Tap it to permanently remove that single entry — useful for cleaning up bad saves.</p>`
       },
       reorder: {
         title: 'REORDERING WORKOUT DAYS',
@@ -2881,6 +2882,7 @@
         date: '2026-12-31',
         changes: [
           'SAVE DAY only logs what you did. If you tick sets, exercises you skipped no longer get logged with last week\'s numbers.',
+          'Doing the same workout twice in one week now keeps both. Saving again on the same day still updates that day\'s entry.',
           'Forgot to press SAVE DAY? The app asks next time you open it, and files the workout under the day you did it. Workouts that run past midnight also keep their date.',
           'SAVE DAY stops the rest timer, and tells you when a ticked set was missing a number.',
           'NEW PR now only appears when you beat an earlier best, and a set of 0 reps no longer counts as your TOP.',
@@ -3924,7 +3926,23 @@
         if (getWidgetPlugin()) {
           await Promise.race([drainWidgetActions(), new Promise(res => setTimeout(res, 1000))]);
         }
-        finishDay(day, new Date(), true);
+        const workout = state.workouts[day];
+        let fixIso = null;
+        // Nothing ticked, and this workout was saved a day or two ago: it could
+        // be a correction or a second session. Guessing wrong loses data.
+        if (workout && !(workout.exercises || []).some(hasTicks)) {
+          const iso = workout.session ? workout.session.iso : sessionStartIso(workout, Date.now());
+          const recent = recentSaveIso(workout, day, iso);
+          if (recent) {
+            const label = recent.slice(5).replace('-', '/');
+            const isNew = await customConfirm(
+              `You saved ${workout.name.toUpperCase()} on ${label}. Is this a new workout, or are you fixing that one?`,
+              'NEW WORKOUT?', { ok: 'NEW WORKOUT', cancel: `FIX ${label}` });
+            if (isNew === null || state.workouts[day] !== workout) return;
+            if (!isNew) fixIso = recent;
+          }
+        }
+        finishDay(day, new Date(), { fromButton: true, fixIso });
       });
     }
   }
@@ -4077,15 +4095,18 @@
       if (commitPendingName === commit) commitPendingName = null;
       const newName = input.value.trim() || currentValue;
       const oldHistory = ((state.exerciseData[exercise.id] || {}).history || []).length;
-      exercise.name = newName;
-      // Typing a library name in full is the same as picking it from the list.
-      if (currentValue === 'New Exercise' && newName !== currentValue) {
-        const known = EXERCISE_LIBRARY.find(x => canonicalKey(x.name) === canonicalKey(newName));
-        if (known && !exercise.mode) {
-          exercise.target = known.target;
-          applyExerciseMode(exercise, known.mode || 'reps');
+      // Typing a known name in full is the same as picking it from the list: use
+      // that lift's layout. (A suggestion or LAYOUT tap has already set the name.)
+      if (exercise.name !== newName && canonicalKey(newName) !== exercise.id) {
+        const key = canonicalKey(newName);
+        const mine = Object.values(state.workouts).flatMap(w => w.exercises || []).find(x => x !== exercise && x.id === key);
+        const known = EXERCISE_LIBRARY.find(x => canonicalKey(x.name) === key);
+        if (mine || known) {
+          if (currentValue === 'New Exercise' || exerciseMode(exercise) !== exerciseMode(mine || known)) exercise.target = (mine || known).target;
+          applyExerciseMode(exercise, exerciseMode(mine || known));
         }
       }
+      exercise.name = newName;
       // Re-point this slot's data record at the new name's canonical key.
       // If the user has prior history under that name, the slot picks it
       // up; otherwise the renderer's getExerciseData() creates fresh.
@@ -4641,15 +4662,24 @@
   // it (see finishDay). If no same-week entries exist, target today.
   // Exercises are keyed by name, so one history list can be fed by several
   // workouts (the default split has Cardio on six days). Each entry is stamped
-  // with the workout that wrote it; only that workout's own same-week entry is
-  // replaced by a re-save. Entries from before the stamp existed count as this
-  // workout's when no other workout uses the exercise, or when saved today.
-  function isOwnWeekEntry(h, exerciseId, dayKey, week, todayIso) {
-    if (!h || !h.iso || getISOWeekKey(h.iso) !== week) return false;
-    if (h.workout) return h.workout === dayKey;
-    const shared = Object.entries(state.workouts).some(([k, w]) =>
-      k !== dayKey && Array.isArray(w.exercises) && w.exercises.some(x => x.id === exerciseId));
-    return !shared || h.iso === todayIso;
+  // with the workout that wrote it. Saving again updates only this workout's own
+  // entry for the same date; the same workout on another date is a new entry.
+  function isOwnEntry(h, dayKey, iso) {
+    return !!h && h.iso === iso && (!h.workout || h.workout === dayKey);
+  }
+
+  // Date of this workout's latest entry before `iso`, if it's recent enough that
+  // a save could be meant as a correction of it.
+  const FIX_WINDOW_DAYS = 3;
+  function recentSaveIso(workout, dayKey, iso) {
+    let latest = null;
+    for (const ex of workout.exercises || []) {
+      for (const h of (state.exerciseData[ex.id] || {}).history || []) {
+        if (h.workout === dayKey && h.iso < iso && (!latest || h.iso > latest)) latest = h.iso;
+      }
+    }
+    const days = latest && Math.round((new Date(iso + 'T12:00:00') - new Date(latest + 'T12:00:00')) / 86400000);
+    return latest && days <= FIX_WINDOW_DAYS ? latest : null;
   }
 
   // Each workout remembers when its current session began, so a save after
@@ -4658,6 +4688,9 @@
   const SESSION_GAP_MS = 6 * 3600 * 1000;
   function sessionStartIso(workout, ts) {
     const d = new Date(ts);
+    // One more set after saving is still the same session, even past midnight.
+    const last = workout.lastSave;
+    if (last && d - last.at >= 0 && d - last.at <= SESSION_GAP_MS) return last.iso;
     if (d.getHours() < 4) {
       const y = new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1);
       // Just past midnight on the night this workout belongs to.
@@ -4703,22 +4736,6 @@
     }
   }
 
-  function getSaveTargetIso(workout, dayKey, isoToday) {
-    const currentWeek = getISOWeekKey(isoToday);
-    let bestIso = null;
-    if (workout && Array.isArray(workout.exercises)) {
-      for (const ex of workout.exercises) {
-        const data = state.exerciseData && state.exerciseData[ex.id];
-        if (!data || !Array.isArray(data.history)) continue;
-        for (const entry of data.history) {
-          if (!isOwnWeekEntry(entry, ex.id, dayKey, currentWeek, isoToday)) continue;
-          if (!bestIso || entry.iso < bestIso) bestIso = entry.iso;
-        }
-      }
-    }
-    return bestIso || isoToday;
-  }
-
   // Oldest-first, capped so storage can't grow forever. The all-time best is
   // kept even when it's older than the cap — TOP and PR checks read it.
   const HISTORY_MAX = 400;
@@ -4734,8 +4751,8 @@
     return kept;
   }
 
-  // Commits all exercises in the current day to history. Same-week re-saves
-  // overwrite that week's entry. Resets the "done" tickers but keeps weight +
+  // Commits all exercises in the current day to history. Saving again the same
+  // day updates that day's entry. Resets the "done" tickers but keeps weight +
   // reps for continuity.
   // dayKey / when default to the day on screen, now. The widget passes its own
   // so a SAVE DAY that is processed later still lands on the right day.
@@ -4744,7 +4761,8 @@
   //  - nothing ticked in the whole workout: every number in the boxes.
   //  - something ticked: only exercises that were ticked or typed in; the rest
   //    still show last time's numbers and weren't done.
-  function finishDay(dayKey = state.currentDay, when = new Date(), fromButton = false) {
+  //  - correcting an earlier save (fixIso): only exercises that were typed in.
+  function finishDay(dayKey = state.currentDay, when = new Date(), { fromButton = false, fixIso = null } = {}) {
     const workout = state.workouts[dayKey];
     if (!workout || !workout.exercises) {
       showToast('Nothing to save');
@@ -4752,33 +4770,27 @@
     }
 
     // An open session keeps the day it began, even if saved the next morning.
-    const todayIso = workout.session ? workout.session.iso : sessionStartIso(workout, when);
-    const isoDate = getSaveTargetIso(workout, dayKey, todayIso);
+    const isoDate = fixIso || (workout.session ? workout.session.iso : sessionStartIso(workout, when));
     const currentWeek = getISOWeekKey(isoDate);
     const targetDate = new Date(isoDate + 'T00:00:00');
     const dateStr = `${(targetDate.getMonth()+1).toString().padStart(2,'0')}/${targetDate.getDate().toString().padStart(2,'0')}/${targetDate.getFullYear().toString().slice(-2)}`;
 
-    // Drops this workout's own entries inside the current ISO week. Used
-    // before pushing the new save so any legacy duplicates from older builds
-    // collapse into the single canonical entry for this week.
-    const dropSameWeek = (history, exerciseId) =>
-      history.filter(h => !isOwnWeekEntry(h, exerciseId, dayKey, currentWeek, todayIso));
-    const ownEntry = (data, exerciseId) =>
-      data.history.find(h => isOwnWeekEntry(h, exerciseId, dayKey, currentWeek, todayIso));
+    const dropOwn = (history) => history.filter(h => !isOwnEntry(h, dayKey, isoDate));
+    const ownEntry = (data) => data.history.find(h => isOwnEntry(h, dayKey, isoDate));
 
     // Values stay in the boxes after a save, so an untouched exercise still
     // shows an earlier session's numbers. Skipping it leaves any entry this
-    // workout already has for the week as it was.
+    // workout already has for the date as it was.
     const anyTicked = workout.exercises.some(hasTicks);
     const isCarryOver = (data, ex, summary) =>
       !hasTicks(ex) && data.editedFor !== dayKey &&
-      (anyTicked || data.history.some(h => h.workout && h.workout !== dayKey && h.iso &&
+      (anyTicked || fixIso || data.history.some(h => h.workout && h.workout !== dayKey && h.iso &&
         getISOWeekKey(h.iso) === currentWeek && h.summary === summary));
 
     // Two of three sets ticked means two sets were done. Once the workout has
-    // an entry this week, boxes without a tick may already be part of it.
-    const doneSets = (data, exerciseId) =>
-      data.sets.some(s => s.d) && !ownEntry(data, exerciseId) ? data.sets.filter(s => s.d || s.e) : data.sets;
+    // an entry for this date, boxes without a tick may already be part of it.
+    const doneSets = (data) =>
+      data.sets.some(s => s.d) && !ownEntry(data) ? data.sets.filter(s => s.d || s.e) : data.sets;
 
     let savedCount = 0;
     let blankTicks = 0;      // ticked with no numbers at all
@@ -4808,7 +4820,7 @@
           if (data.cardio.time) {
             entry.topTime = parseFloat(data.cardio.time) || 0;
           }
-          data.history = dropSameWeek(data.history, ex.id);
+          data.history = dropOwn(data.history);
           data.history.push(entry);
           data.history = capHistory(data.history, mode);
           savedCount++;
@@ -4824,16 +4836,16 @@
       const data = getExerciseData(ex.id);
 
       if (mode === 'time') {
-        const validSets = doneSets(data, ex.id).filter(s => s.t);
+        const validSets = doneSets(data).filter(s => s.t);
         if (data.sets.some(s => s.d && !s.t)) blankTicks++;
         if (validSets.length > 0) {
           const topTime = Math.max(...validSets.map(s => parseFloat(s.t) || 0));
           const summary = validSets.map(s => `${s.t}s`).join(', ');
           if (isCarryOver(data, ex, summary)) return;
-          const replaced = ownEntry(data, ex.id);
+          const replaced = ownEntry(data);
 
-          // Collapse same-week first; PR check then runs against truly older history.
-          data.history = dropSameWeek(data.history, ex.id);
+          // Drop the entry being updated first; PR check then runs against truly older history.
+          data.history = dropOwn(data.history);
           let prevBest = null;
           data.history.forEach(h => {
             if (h.topTime === undefined) return;
@@ -4853,15 +4865,15 @@
       }
 
       if (mode === 'bodyweight') {
-        const validSets = doneSets(data, ex.id).filter(s => s.r);
+        const validSets = doneSets(data).filter(s => s.r);
         if (data.sets.some(s => s.d && !s.r)) blankTicks++;
         if (validSets.length > 0) {
           const topReps = Math.max(...validSets.map(s => parseInt(s.r) || 0));
           const summary = validSets.map(s => `${s.r}`).join(', ');
           if (isCarryOver(data, ex, summary)) return;
-          const replaced = ownEntry(data, ex.id);
+          const replaced = ownEntry(data);
 
-          data.history = dropSameWeek(data.history, ex.id);
+          data.history = dropOwn(data.history);
           let prevBest = null;
           data.history.forEach(h => {
             if (h.topReps === undefined || h.topWeight !== undefined) return;
@@ -4881,7 +4893,7 @@
       }
 
       // mode === 'reps' (default standard weight + reps)
-      const validSets = doneSets(data, ex.id).filter(s => s.w && s.r);
+      const validSets = doneSets(data).filter(s => s.w && s.r);
       if (data.sets.some(s => s.d && !!s.w !== !!s.r)) halfFilled.push(ex.name);
       else if (data.sets.some(s => s.d && !s.w)) blankTicks++;
       if (validSets.length === 0) {
@@ -4901,11 +4913,11 @@
         .map(s => parseInt(s.r))) : undefined;
       const summary = validSets.map(s => `${s.w}×${s.r}`).join(', ');
       if (isCarryOver(data, ex, summary)) return;
-      const replaced = ownEntry(data, ex.id);
+      const replaced = ownEntry(data);
 
-      // Collapse same-week first; PR check then runs against truly older history.
+      // Drop the entry being updated first; PR check then runs against truly older history.
       // PR = higher weight, OR same weight at higher reps.
-      data.history = dropSameWeek(data.history, ex.id);
+      data.history = dropOwn(data.history);
       let prevBest = null;
       data.history.forEach(h => {
         if (h.topWeight === undefined || h.topReps <= 0) return;
@@ -4941,6 +4953,7 @@
     });
 
     clearEditMarks(workout);
+    if (savedCount && !fixIso) workout.lastSave = { iso: isoDate, at: +when };
 
     // Ask the browser not to evict this site's storage under disk pressure.
     // There is no server copy, so eviction would be total loss.
@@ -4960,7 +4973,7 @@
       return;
     }
     if (savedCount === 0) {
-      showToast(blankTicks || halfFilled.length ? 'Nothing logged — ticked sets need numbers' : 'Day reset', blankTicks ? 4000 : 0);
+      showToast(blankTicks || halfFilled.length ? 'Nothing logged — ticked sets need numbers' : fixIso ? 'No changes to save' : 'Day reset', blankTicks ? 4000 : 0);
     } else if (blankTicks) {
       showToast(`Saved ${savedCount} · ticked sets with no numbers skipped`, 4000);
     } else {
@@ -5401,7 +5414,9 @@
 
   // Custom confirm modal — replaces native confirm() which can fail in some
   // environments (artifacts, installed PWAs). Returns a Promise<boolean>.
-  function customConfirm(message, title) {
+  // labels names both buttons when they are two real choices; Escape then means
+  // neither and resolves null.
+  function customConfirm(message, title, labels) {
     return new Promise((resolve) => {
       const modal = document.getElementById('confirmModal');
       const titleEl = document.getElementById('confirmTitle');
@@ -5416,16 +5431,18 @@
         modal.classList.remove('show');
         okBtn.removeEventListener('click', okHandler);
         cancelBtn.removeEventListener('click', cancelHandler);
+        if (labels) { okBtn.textContent = 'CONFIRM'; cancelBtn.textContent = 'CANCEL'; }
         releaseFocus();
         resolve(result);
       };
+      if (labels) { okBtn.textContent = labels.ok; cancelBtn.textContent = labels.cancel; }
       const okHandler = () => cleanup(true);
       const cancelHandler = () => cleanup(false);
 
       okBtn.addEventListener('click', okHandler);
       cancelBtn.addEventListener('click', cancelHandler);
       modal.classList.add('show');
-      const releaseFocus = holdModalFocus(modal, cancelBtn, cancelHandler);
+      const releaseFocus = holdModalFocus(modal, cancelBtn, labels ? () => cleanup(null) : cancelHandler);
     });
   }
 

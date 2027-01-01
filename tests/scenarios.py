@@ -91,8 +91,18 @@ def t_extra_set_after_save_keeps_the_others(a):
     eq(a.hist(b), [('2027-01-04', '100×8, 100×8, 100×8, 90×12', 'push')])
 def t_resave_earlier_day_keeps_its_cardio(a):
     a.set(B, 0, 1000, 8); a.cardio(20); a.save(); a.at('2027-01-05 17:00'); a.day(); a.cardio(30); a.save()
-    a.go('MONDAY'); a.set(B, 0, 100, tick=False); a.save()
+    a.go('MONDAY'); a.set(B, 0, 100, tick=False); a.save(); assert 'NEW WORKOUT' in a.title(), a.title(); a.p.click('#confirmCancelBtn'); a.wait(700)
     eq(a.hist('cardio'), [('2027-01-04', '20min', 'push'), ('2027-01-05', '30min', 'pull')]); eq(a.hist(b), [('2027-01-04', '100×8', 'push')])
+def t_same_workout_twice_a_week_keeps_both(a):
+    a.set(B, 0, 150, 8); a.save(); a.at('2027-01-06 17:00'); a.go('MONDAY'); a.set(B, 0, 135, 10); a.save(); eq(a.title(), '')
+    eq(a.hist(b), [('2027-01-04', '150×8', 'push'), ('2027-01-06', '135×10', 'push')]); eq(a.pr(), ''); eq(a.top(B), '150 × 8')
+def t_never_ticks_second_session_is_new(a):
+    a.set(B, 0, 150, 8, tick=False); a.save(); a.at('2027-01-06 17:00'); a.go('MONDAY'); a.save(); eq(a.js("return document.getElementById('confirmCancelBtn').textContent"), 'FIX 01/04'); a.ok()
+    eq([h[0] for h in a.hist(b)], ['2027-01-04', '2027-01-06']); eq(a.js("return document.getElementById('confirmCancelBtn').textContent"), 'CANCEL')
+def t_new_or_fix_escape_saves_nothing(a):
+    a.set(B, 0, 150, 8, tick=False); a.save(); a.at('2027-01-06 17:00'); a.go('MONDAY'); a.set(B, 0, 155, tick=False); a.save(); a.p.keyboard.press('Escape'); a.wait(700); eq(len(a.hist(b)), 1)
+def t_extra_set_after_midnight_updates_same_entry(a):
+    a.at('2027-01-06 23:30'); a.go('MONDAY'); a.set(B, 0, 100, 8); a.save(); a.at('2027-01-07 00:20', False); a.set(B, 1, 100, 7); a.save(); eq(a.hist(b), [('2027-01-06', '100×8, 100×7', 'push')])
 def t_midnight_session_keeps_its_date(a):
     a.at('2027-01-04 23:40'); a.day(); a.set(B, 0, 100, 8); a.at('2027-01-05 00:20', False); a.save(); eq(a.hist(b)[0][0], '2027-01-04')
 def t_midnight_first_tick_belongs_to_last_night(a):
@@ -147,6 +157,9 @@ def t_sets_on_unnamed_exercise_follow_the_name(a):
     a.go('THURSDAY'); a.go('MONDAY'); a.p.click('#addExerciseBtn'); a.p.locator('input.inline-edit').press('Enter'); a.wait(400); a.set('New Exercise', 0, 50, 10); a.rename('New Exercise', 'Leg Press'); eq(a.saved()['exerciseData']['leg_press']['sets'][0]['w'], '50')
 def t_typed_library_name_gets_its_layout(a):
     a.p.click('#addExerciseBtn'); a.p.locator('input.inline-edit').fill('plank'); a.p.keyboard.press('Enter'); a.wait(400); assert a.card('plank').locator('[data-field=t]').count() >= 1
+def t_renaming_by_typing_switches_layout(a):
+    a.rename('Cardio', 'Plank'); eq(a.card('Plank').get_attribute('data-mode'), 'time'); a.rename('Plank', 'Cardio'); eq(a.card('Cardio').get_attribute('data-mode'), 'cardio')
+    a.rename(B, 'My Own Lift'); eq(a.card('My Own Lift').get_attribute('data-mode'), 'reps')
 def t_rest_day_renamed_is_usable(a):
     a.data(); s = a.p.locator('.day-assign[data-weekday=SUN]'); s.select_option('__custom__'); a.wait(); a.p.locator('#confirmBody input').fill('Arms'); a.ok(); a.go('SUNDAY'); eq(a.p.locator('.rest-day').count(), 0)
     a.p.click('#addExerciseBtn'); a.p.locator('input.inline-edit').fill('Curl Z'); a.p.keyboard.press('Enter'); a.wait(400); assert a.p.locator('#finishDayBtn').is_visible()

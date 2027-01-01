@@ -22,8 +22,11 @@ NAMES = ['Front Squat', 'Zercher Carry', 'bench PRESS', 'A "quoted", name', '<b>
 class Quiet(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *a): pass
 
+class Server(http.server.ThreadingHTTPServer):
+    def handle_error(self, *a): pass  # browser closed mid-download
+
 def serve():
-    s = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(Quiet, directory=ROOT))
+    s = Server(('127.0.0.1', 0), functools.partial(Quiet, directory=ROOT))
     threading.Thread(target=s.serve_forever, daemon=True).start()
     return s, f'http://127.0.0.1:{s.server_port}/'
 
@@ -194,7 +197,9 @@ class Run:
     def do_save(self, before):
         day = self.shown(before); today = self.js("const d=new Date(); return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-')")
         now = self.js('return Date.now()'); ses = before['workouts'][day].get('session')
+        last = before['workouts'][day].get('lastSave')
         if ses: today = ses['iso']
+        elif last and now - last['at'] <= 6 * 3600e3: today = last['iso']
         elif dt.datetime.fromtimestamp(now / 1000).hour < 4:
             y = dt.date.fromisoformat(today) - dt.timedelta(days=1)
             if before['workouts'][day].get('day') == DAYS[y.weekday()]: today = y.isoformat()
@@ -207,9 +212,9 @@ class Run:
             added = [h for h in new if key(h) not in set(map(key, old))]; lost = [h for h in old if key(h) not in set(map(key, new))]
             if ex not in modes: assert not added and not lost, f'SAVE changed {ex}, not in this workout'; continue
             assert len(added) <= 1, f'{ex}: SAVE added {len(added)} entries'
-            for h in lost: assert h.get('workout') == day and week(h['iso']) == week(today), f'{ex}: SAVE lost {h}'
+            for h in lost: assert h.get('workout') == day and h['iso'] == today, f'{ex}: SAVE lost {h}'
             d = before['exerciseData'].get(ex, {}); sets = d.get('sets', []); m = modes[ex]
-            had = any(h.get('workout') == day and week(h['iso']) == week(today) for h in old)
+            had = any(h.get('workout') == day and h['iso'] == today for h in old)
             want = None
             if m == 'cardio':
                 c = d.get('cardio') or {}
@@ -218,10 +223,10 @@ class Run:
                 want = ', '.join(f"{x['t']}s" if m == 'time' else f"{x['r']}" if m == 'bodyweight' else f"{x['w']}×{x['r']}" for x in sets if (had or x.get('d') or x.get('e'))
                                  and (x.get('t') if m == 'time' else x.get('r') if m == 'bodyweight' else x.get('w') and x.get('r')))
             elif ticked and d.get('editedFor') != day: assert not added, f'{ex}: not done but logged {added}'
-            mine = [h for h in new if h.get('workout') == day and week(h['iso']) == week(today)]
-            assert len(mine) <= 1, f'{ex}: {len(mine)} entries for one workout in one week'
+            mine = [h for h in new if h.get('workout') == day and h['iso'] == today]
+            assert len(mine) <= 1, f'{ex}: {len(mine)} entries for one workout on one date'
             if want: assert mine and mine[0]['summary'] == want, f'{ex}: ticked "{want}" but history says {mine}'
-            for h in added: assert h['workout'] == day and h['iso'] <= today and week(h['iso']) == week(today), f'{ex}: filed wrongly {h}'
+            for h in added: assert h['workout'] == day and h['iso'] == today, f'{ex}: filed wrongly {h}'
             nd = after['exerciseData'].get(ex, {}); assert m == 'cardio' or not any(x.get('d') for x in nd.get('sets', [])), f'{ex}: still ticked after SAVE'
             assert [[x.get(f) or '' for f in 'wrt'] for x in nd.get('sets', [])] == [[x.get(f) or '' for f in 'wrt'] for x in sets] or not sets, f'{ex}: SAVE changed the numbers in the boxes'
         return True
