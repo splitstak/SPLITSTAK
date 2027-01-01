@@ -2157,14 +2157,15 @@
     const oldId = exercise.id;
     exercise.id = newId;
     if (lastSelectedExerciseId === oldId) lastSelectedExerciseId = newId;
-    // Naming a just-added "New Exercise": whatever was already logged on it
-    // belongs to the new name, not to the placeholder.
-    const isPlaceholder = /^custom_\d+_\d+$/.test(oldId) || oldId === 'new_exercise';
+    // Nothing saved under the old name yet (just added, or a typo being fixed):
+    // the sets on screen belong to the new name.
+    const old = state.exerciseData[oldId];
+    const neverSaved = !!old && !(old.history || []).length;
     const target = state.exerciseData[newId];
     const targetEmpty = !target || (!(target.history || []).length &&
       !(target.sets || []).some(x => x.w || x.r || x.t) &&
       !(target.cardio && (target.cardio.time || target.cardio.distance)));
-    if (isPlaceholder && state.exerciseData[oldId] && targetEmpty && !isExerciseReferenced(oldId)) {
+    if (neverSaved && targetEmpty && !isExerciseReferenced(oldId)) {
       state.exerciseData[newId] = state.exerciseData[oldId];
       delete state.exerciseData[oldId];
     }
@@ -2594,7 +2595,8 @@
       }
       if (mutated) {
         saveState();
-        renderContentWhenIdle();
+        // INFO and REMINDERS show none of this; redrawing would reset them.
+        if (state.currentTab === 'day' || state.currentTab === 'data') renderContentWhenIdle();
       }
     } catch (e) {
       console.warn('Widget drain failed:', e);
@@ -2850,6 +2852,9 @@
     const active = document.activeElement;
     if (active && content && content.contains(active) && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) {
       active.addEventListener('blur', () => setTimeout(renderContentWhenIdle, 250), { once: true });
+      // Meanwhile show new ticks and numbers everywhere but in that field; a
+      // stale ○ would be tapped again and undo the tick.
+      content.querySelectorAll('.exercise').forEach(c => refreshCard(c, active));
       return;
     }
     if (state.currentTab === 'day') renderDayKeepingPlace();
@@ -3852,7 +3857,11 @@
           'DELETE HISTORY ENTRY'
         );
         if (!ok) return;
-        data.history = data.history.filter(h => h !== entry);
+        // Looked up again: another open copy may have replaced the data meanwhile.
+        const now = state.exerciseData[exerciseId] || data;
+        const text = JSON.stringify(entry);
+        const at = (now.history || []).findIndex(h => h === entry || JSON.stringify(h) === text);
+        if (at >= 0) now.history.splice(at, 1);
         saveState();
         renderContent();
         // Re-expand the same exercise and re-open its history list so the user
@@ -4470,27 +4479,33 @@
   function syncTwinCards(el) {
     const card = el.closest('.exercise');
     const id = card && card.dataset.exercise;
-    const data = state.exerciseData[id];
-    if (!data) return;
+    if (!id) return;
     document.querySelectorAll(`.exercise[data-exercise="${CSS.escape(id)}"]`).forEach(c => {
-      if (c === card) return;
-      const mark = (btn, on) => {
-        btn.classList.toggle('done', on);
-        btn.textContent = on ? '✓' : '○';
-        btn.setAttribute('aria-pressed', String(on));
-      };
-      c.querySelectorAll('.set-row').forEach(row => {
-        const set = data.sets && data.sets[parseInt(row.dataset.set)];
-        if (!set) return;
-        row.querySelectorAll('input').forEach(i => { i.value = set[i.dataset.field] || ''; });
-        mark(row.querySelector('.set-done'), !!set.d);
-      });
-      c.querySelectorAll('[data-cardio-field]').forEach(i => { i.value = (data.cardio && data.cardio[i.dataset.cardioField]) || ''; });
-      c.querySelectorAll('[data-cardio-done]').forEach(b => mark(b, !!(data.cardio && data.cardio.done)));
-      c.classList.toggle('complete', c.dataset.mode === 'cardio'
-        ? !!(data.cardio && data.cardio.done)
-        : !!(data.sets && data.sets.length) && data.sets.every(x => x.d));
+      if (c !== card) refreshCard(c);
     });
+  }
+
+  // Update a card's boxes and ticks in place. `typing` is a field to leave alone.
+  function refreshCard(c, typing) {
+    const data = state.exerciseData[c.dataset.exercise];
+    if (!data) return;
+    const mark = (btn, on) => {
+      btn.classList.toggle('done', on);
+      btn.textContent = on ? '✓' : '○';
+      btn.setAttribute('aria-pressed', String(on));
+    };
+    const fill = (i, v) => { if (i !== typing && i.value !== String(v || '')) i.value = v || ''; };
+    c.querySelectorAll('.set-row').forEach(row => {
+      const set = data.sets && data.sets[parseInt(row.dataset.set)];
+      if (!set) return;
+      row.querySelectorAll('input').forEach(i => fill(i, set[i.dataset.field]));
+      mark(row.querySelector('.set-done'), !!set.d);
+    });
+    c.querySelectorAll('[data-cardio-field]').forEach(i => fill(i, data.cardio && data.cardio[i.dataset.cardioField]));
+    c.querySelectorAll('[data-cardio-done]').forEach(b => mark(b, !!(data.cardio && data.cardio.done)));
+    c.classList.toggle('complete', c.dataset.mode === 'cardio'
+      ? !!(data.cardio && data.cardio.done)
+      : !!(data.sets && data.sets.length) && data.sets.every(x => x.d));
   }
 
   // Resolve the effective rest duration in seconds for an exercise the
@@ -4748,16 +4763,17 @@
         const y = new Date(); y.setDate(y.getDate() - 1);
         const wasItsDay = w.session.iso === localIsoDate(y) &&
           w.day === ['SUN','MON','TUE','WED','THU','FRI','SAT'][y.getDay()];
-        if (!wasItsDay) clearEditMarks(w);
+        if (!wasItsDay) { clearEditMarks(w); saveState(); }
         continue;
       }
-      const [, mo, d] = w.session.iso.split('-');
+      const asked = { ...w.session }; // a watch tap can restart it meanwhile
+      const [, mo, d] = asked.iso.split('-');
       const ok = await customConfirm(
         `You ticked sets in ${w.name.toUpperCase()} on ${mo}/${d} but never pressed SAVE DAY. Save that workout now, dated ${mo}/${d}?\n\nDON'T SAVE clears the ticks. Your numbers stay in the boxes.`,
         'UNSAVED WORKOUT', { ok: 'SAVE', cancel: "DON'T SAVE" });
       if (ok === null) return; // Escape: ask again next time
       if (state.workouts[key] !== w || !w.session) continue;
-      if (ok) finishDay(key, new Date(w.session.at));
+      if (ok) { w.session = asked; finishDay(key, new Date(asked.at)); }
       else {
         // Left ticked, they would be logged as done in the next session.
         (w.exercises || []).forEach(ex => {
@@ -6223,7 +6239,11 @@
     });
     // With the app open on screen, sets ticked on the watch still have to show up.
     if (getWidgetPlugin()) {
+      // Not during a press: redrawing would cancel a long-press.
+      let pressedAt = 0;
+      document.addEventListener('pointerdown', () => { pressedAt = Date.now(); }, true);
       setInterval(() => {
+        if (Date.now() - pressedAt < 700) return;
         if (!document.hidden && widgetReady && !widgetPublishing) drainWidgetActions();
       }, 2000);
     }

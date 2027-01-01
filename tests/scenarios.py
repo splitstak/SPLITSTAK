@@ -200,7 +200,13 @@ def t_same_exercise_twice_stays_in_step(a):
 def t_rename_then_save_at_once(a):
     a.set(B, 0, 100, 8); a.rename(I, 'Pec Deck X', enter=False); a.p.click('#finishDayBtn'); a.wait(1500); a.set('Pec Deck X', 0, 77, 7); a.save(); eq(a.hist('pec_deck_x')[0][1], '77×7')
 def t_rename_then_tick_at_once(a):
-    a.card(I); a.rename(I, 'Pec Deck X', enter=False); a.p.evaluate("document.activeElement.blur(); document.querySelectorAll('.exercise')[1].querySelector('.set-done').click()"); a.wait(500); d = a.saved()['exerciseData']; assert d['pec_deck_x']['sets'][0]['d'] and not d[i]['sets'][0]['d']
+    a.card(I); a.rename(I, 'Pec Deck X', enter=False); a.p.evaluate("document.activeElement.blur(); document.querySelectorAll('.exercise')[1].querySelector('.set-done').click()"); a.wait(500); d = a.saved()['exerciseData']; assert d['pec_deck_x']['sets'][0]['d'] and i not in d
+def t_fixing_a_typo_in_a_new_name_keeps_sets(a):
+    a.p.click('#addExerciseBtn'); a.p.locator('input.inline-edit').fill('Pec Dek'); a.p.keyboard.press('Enter'); a.wait(400); a.set('Pec Dek', 0, 80, 10); a.rename('Pec Dek', 'Pec Deck Q'); a.save(); eq(a.hist('pec_deck_q')[0][1], '80×10')
+def t_rename_with_history_starts_fresh(a):
+    a.set(B, 0, 100, 8); a.save(); a.rename(B, 'Other Lift'); eq(len(a.hist(b)), 1); eq(a.hist('other_lift'), []); a.rename('Other Lift', B); eq(a.top(B), '100 × 8')
+def t_rename_with_a_mouse(a):
+    x = a.p.locator('.exercise-name').first.bounding_box(); a.p.mouse.move(x['x'] + 20, x['y'] + 8); a.p.mouse.down(); a.wait(700); a.p.mouse.up(); a.wait(400); eq(a.p.locator('input.inline-edit').count(), 1)
 def t_sets_on_unnamed_exercise_follow_the_name(a):
     a.go('THURSDAY'); a.go('MONDAY'); a.p.click('#addExerciseBtn'); a.p.locator('input.inline-edit').press('Enter'); a.wait(400); a.set('New Exercise', 0, 50, 10); a.rename('New Exercise', 'Leg Press'); eq(a.saved()['exerciseData']['leg_press']['sets'][0]['w'], '50')
 def t_typed_library_name_gets_its_layout(a):
@@ -264,6 +270,10 @@ def t_android_watch_set_while_app_open(a):
     a.set(B, 0, 100, 8); a.js("const ts=Date.now();__q.push(...Array(2).fill({type:'inc_weight',exerciseId:a,setIdx:1,delta:5,ts}),{type:'inc_reps',exerciseId:a,setIdx:1,delta:3,ts},{type:'toggle_done',exerciseId:a,setIdx:1,ts})", b); a.save(); eq(a.hist(b)[0][1], '100×8, 10×3')
     a.js("__q.push({type:'toggle_done',exerciseId:a,setIdx:2,ts:Date.now()})", b); a.p.clock.run_for(2100); a.p.wait_for_timeout(50); a.wait(); assert a.saved()['exerciseData'][b]['sets'][2]['d']
 t_android_watch_set_while_app_open.opt = {'init': NATIVE}
+def t_android_watch_tick_shows_while_typing(a):
+    a.card(B).locator('[data-field=w]').first.click(); a.p.keyboard.type('77'); a.js("__q.push({type:'toggle_done',exerciseId:a,setIdx:1,ts:Date.now()},{type:'inc_reps',exerciseId:a,setIdx:1,delta:6,ts:Date.now()})", b); a.p.clock.run_for(2900); a.p.wait_for_timeout(50); a.wait()
+    c = a.card(B); assert 'done' in c.locator('.set-done').nth(1).get_attribute('class'); eq(c.locator('[data-field=r]:not(button)').nth(1).input_value(), '6'); eq(a.js('return document.activeElement.value'), '77')
+t_android_watch_tick_shows_while_typing.opt = {'init': NATIVE}
 def t_android_first_open_after_update(a):
     a.set(B, 0, 100, 8); a.js("localStorage.removeItem('splitstak_widget_day')"); ts = int(dt.datetime(2027, 1, 4, 18).timestamp() * 1000)
     a.c.add_init_script("window.__q.push({type:'inc_weight',exerciseId:'%s',setIdx:0,delta:5,ts:%d},{type:'finish_day',ts:%d})" % (b, ts, ts)); a.at('2027-01-05 09:00'); eq(a.hist(b), [('2027-01-04', '105×8', 'push')]); eq(a.title(), '')
