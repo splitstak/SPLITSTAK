@@ -237,7 +237,8 @@ class Run:
         # DON'T SAVE clears the ticks of the workout it asked about, and nothing else.
         for text in self.js('return window.__asked||[]'):
             for w in before['workouts'].values():
-                if f"ticked sets in {w['name'].upper()} on " not in text: continue
+                iso = (w.get('session') or {}).get('iso', '')
+                if not iso or f"ticked sets in {w['name'].upper()} on {iso[5:7]}/{iso[8:]} " not in text: continue
                 for e in w['exercises']:
                     d = before['exerciseData'].get(e['id'], {})
                     for x in d.get('sets', []): x['d'] = False
