@@ -116,6 +116,14 @@ def t_save_twice_same_as_once(a):
 def t_save_twice_day_after_another_does_not_ask(a):
     a.set(B, 0, 100, 8); a.save(); a.at('2027-01-05 17:00'); a.go('MONDAY'); a.set(B, 0); a.save(); a.save(); eq(a.title(), '')
 def t_stray_tick_is_not_silent(a): week2(a); a.set(B, 0); a.save(); eq(a.toast(), 'Saved 1 · 5 unticked sets left out')
+def del_entry(a):
+    c = a.card(B); c.locator('[data-action=toggle-history]').click(); c.locator('.history-del').first.click(); a.ok(); eq(a.hist(b), [])
+def t_delete_entry_retype_one_keeps_all_sets(a):
+    for n in range(3): a.set(B, n, 100, 8)
+    a.save(); del_entry(a); a.set(B, 0, 105, tick=False); a.save(); eq(a.hist(b)[0][1], '105×8, 100×8, 100×8')
+def t_delete_entry_fix_next_day_keeps_all_sets(a):
+    for n in range(3): a.set(B, n, 100, 8)
+    a.set(I, 0, 50, 8); a.save(); a.at('2027-01-05 17:00'); a.go('MONDAY'); del_entry(a); a.set(B, 0, 105, tick=False); a.save(); a.p.click('#confirmCancelBtn'); a.wait(700); eq(a.hist(b), [('2027-01-04', '105×8, 100×8, 100×8', 'push')])
 def t_removing_a_set_after_save_updates_entry(a):
     for n in range(3): a.set(B, n, 100, 8)
     a.save(); a.card(B).locator('[data-action=remove-set]').click(); a.ok(); a.save(); eq(a.hist(b), [('2027-01-04', '100×8, 100×8', 'push')])

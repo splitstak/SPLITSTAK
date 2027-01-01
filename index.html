@@ -2874,7 +2874,7 @@
       },
       save_day: {
         title: 'SAVE DAY BEHAVIOR',
-        body: `<p>Every workout you do gets its own history entry, even the same workout twice in one week. Saving again on the same day updates that day's entry. Going back to fix a number from a day or two ago? The app asks whether it's a new workout or a fix.</p><p>If you ticked anything, only exercises you ticked or changed are logged. If you never use the circles, everything in the boxes is logged.</p><p><strong>TOP</strong> shows your all-time highest weight × reps (or top hold time / top reps for time and bodyweight modes). A <strong>NEW PR</strong> popup fires when you beat your previous best.</p><p>Each row in the history list has a small <strong>DEL</strong> button. Tap it to permanently remove that single entry — useful for cleaning up bad saves.</p>`
+        body: `<p>Every workout you do gets its own history entry, even the same workout twice in one week. Saving again on the same day updates that day's entry. To fix a number from a day or two ago, change it, leave the circles empty and press SAVE DAY: the app asks whether it's a new workout or a fix.</p><p>If you ticked anything, only exercises you ticked or changed are logged. If you never use the circles, everything in the boxes is logged.</p><p><strong>TOP</strong> shows your all-time highest weight × reps (or top hold time / top reps for time and bodyweight modes). A <strong>NEW PR</strong> popup fires when you beat your previous best.</p><p>Each row in the history list has a small <strong>DEL</strong> button. Tap it to permanently remove that single entry — useful for cleaning up bad saves.</p>`
       },
       reorder: {
         title: 'REORDERING WORKOUT DAYS',
@@ -4839,7 +4839,9 @@
       const own = ownEntry(data);
       // An entry from before sets were tagged: every box may be part of it.
       if (own && !data.sets.some(s => s.l === logTag)) return data.sets;
-      return data.sets.filter(s => s.d || s.e || (own && s.l === logTag));
+      // Entry deleted, then a number retyped: the other sets still belong to it.
+      const keep = own || !data.sets.some(s => s.d);
+      return data.sets.filter(s => s.d || s.e || (keep && s.l === logTag));
     };
     const tagLogged = (data, logged) => data.sets.forEach(s => {
       if (logged.includes(s)) s.l = logTag; else delete s.l;
